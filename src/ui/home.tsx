@@ -135,7 +135,8 @@ async function requireUser(c: C): Promise<User> {
 async function dashboard(c: C) {
   const user = await requireUser(c);
   const repos = await listReposForUser(c.env, user, {});
-  const ids = repos.map((r) => r.id);
+  const memberRepos = user.is_admin ? repos : repos.filter((r) => r.owner_id === user.id || r.visibility === "private");
+  const ids = memberRepos.map((r) => r.id);
   const [assigned, activity, myMrs] = await Promise.all([
     S.listIssues(c.env, ids, { assignee: user.username, state: "open", limit: 10, sort: "priority" }),
     ids.length

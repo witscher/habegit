@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "githab": {
+      "type": "http",
+      "url": "${GITHAB_URL:-https://githab.davebuilds.net}/mcp",
+      "headersHelper": "\"${CLAUDE_PLUGIN_ROOT}/scripts/mcp-headers.sh\""
+    }
+  }
+}

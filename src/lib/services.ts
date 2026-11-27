@@ -16,6 +16,7 @@ import {
 import { type Principal, type Level, atLeast, hiddenPatterns, RESERVED } from "./auth";
 import { uuid } from "./crypto";
 import type { Person } from "../git/objects";
+import { matchesAny } from "../git/util";
 
 export class HttpError extends Error {
   constructor(public status: number, message: string) {
@@ -506,11 +507,21 @@ const MR_SELECT = `SELECT mr.*, au.username AS author_name, mb.username AS merge
   (SELECT COUNT(*) FROM comments c WHERE c.target_type = 'mr' AND c.target_id = mr.id AND c.kind = 'comment') AS comment_count
   FROM merge_requests mr LEFT JOIN users au ON au.id = mr.author_id LEFT JOIN users mb ON mb.id = mr.merged_by`;
 
-export async function listMRs(env: Env, repoId: string, state: "open" | "merged" | "closed" | "all" = "open", limit = 50, offset = 0) {
+export function mrHidden(mr: { source_branch: string }, hidden: string[]) {
+  return hidden.length > 0 && matchesAny("refs/heads/" + mr.source_branch, hidden);
+}
+
+export async function listMRs(env: Env, repoId: string, state: "open" | "merged" | "closed" | "all" = "open", limit = 50, offset = 0, hidden: string[] = []) {
   const st = state === "all" ? "" : " AND mr.state = ?";
   const r = await env.DB.prepare(`${MR_SELECT} WHERE mr.repo_id = ?${st} ORDER BY mr.updated_at DESC LIMIT ? OFFSET ?`)
     .bind(repoId, ...(state === "all" ? [] : [state]), limit, offset)
     .all<MergeRequest>();
+  if (hidden.length) {
+    const all = await env.DB.prepare("SELECT state, source_branch FROM merge_requests WHERE repo_id = ?").bind(repoId).all<{ state: string; source_branch: string }>();
+    const counts: Record<string, number> = {};
+    for (const m of all.results) if (!mrHidden(m, hidden)) counts[m.state] = (counts[m.state] ?? 0) + 1;
+    return { mrs: r.results.filter((m) => !mrHidden(m, hidden)), counts };
+  }
   const counts = await env.DB.prepare("SELECT state, COUNT(*) AS n FROM merge_requests WHERE repo_id = ? GROUP BY state").bind(repoId).all<{ state: string; n: number }>();
   return { mrs: r.results, counts: Object.fromEntries(counts.results.map((c) => [c.state, c.n])) as Record<string, number> };
 }

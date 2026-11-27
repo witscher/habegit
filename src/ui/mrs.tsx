@@ -44,7 +44,7 @@ export function MrRow({ m, base, repoLabel }: { m: MergeRequest & { repo_owner?:
 
 async function mrList(v: RV) {
   const state = (v.c.req.query("state") as "open" | "merged" | "closed" | "all") ?? "open";
-  const { mrs, counts } = await S.listMRs(v.c.env, v.rc.repo.id, state, 100);
+  const { mrs, counts } = await S.listMRs(v.c.env, v.rc.repo.id, state, 100, 0, v.rc.hidden);
   const body = (
     <>
       <div class="filters">
@@ -160,7 +160,7 @@ async function newMrPage(v: RV) {
 
 async function mrPage(v: RV, number: number) {
   const mr = await S.getMR(v.c.env, v.rc.repo.id, number);
-  if (!mr) throw new HttpError(404, "Merge request not found");
+  if (!mr || S.mrHidden(mr, v.rc.hidden) || (v.rc.hidden.length && S.mrHidden({ source_branch: mr.target_branch }, v.rc.hidden))) throw new HttpError(404, "Merge request not found");
   const tab = v.c.req.query("tab") ?? "conversation";
   const stub = repoStub(v.c.env, v.rc.repo);
   const src = await stub.rpcResolve("refs/heads/" + mr.source_branch, v.rc.hidden);

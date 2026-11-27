@@ -543,7 +543,7 @@ api.get("/roadmap", async (c) => {
 // ------------------------------------------------------------------ merge requests
 api.get("/repos/:o/:r/merge_requests", async (c) => {
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
-  const r = await S.listMRs(c.env, rc.repo.id, (c.req.query("state") as "open") ?? "open", 100);
+  const r = await S.listMRs(c.env, rc.repo.id, (c.req.query("state") as "open") ?? "open", 100, 0, rc.hidden);
   return c.json({ counts: r.counts, merge_requests: r.mrs.map(mrJson) });
 });
 
@@ -558,10 +558,10 @@ api.post("/repos/:o/:r/merge_requests", async (c) => {
 api.get("/repos/:o/:r/merge_requests/:n", async (c) => {
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
   const mr = await S.getMR(c.env, rc.repo.id, parseInt(c.req.param("n"), 10));
-  if (!mr) throw new HttpError(404, "merge request not found");
+  if (!mr || S.mrHidden(mr, rc.hidden)) throw new HttpError(404, "merge request not found");
   const stub = repoStub(c.env, rc.repo);
-  const src = await stub.rpcResolve("refs/heads/" + mr.source_branch, []);
-  const tgt = await stub.rpcResolve("refs/heads/" + mr.target_branch, []);
+  const src = await stub.rpcResolve("refs/heads/" + mr.source_branch, rc.hidden);
+  const tgt = await stub.rpcResolve("refs/heads/" + mr.target_branch, rc.hidden);
   let compare = null;
   let mergeability = null;
   let diff = null;
