@@ -65,6 +65,10 @@ if [ "$CONFIGURE" = "1" ] && command -v git >/dev/null 2>&1; then
     git config --global "credential.$URL.helper" "" 2>/dev/null
     git config --global --add "credential.$URL.helper" "!\"$ROOT/scripts/git-credential-githab.sh\"" 2>/dev/null
     git config --global "credential.$URL.useHttpPath" false 2>/dev/null
+    # Send the token proactively: git only answers auth challenges, and anonymous access to a public
+    # repository succeeds, which would hide private branches. A custom header leaves Authorization
+    # free for a network secret.
+    git config --global --replace-all "http.$URL/.extraHeader" "X-Githab-Token: $TOKEN" 2>/dev/null
   fi
   if [ -z "$(git config --global user.name 2>/dev/null)" ]; then git config --global user.name "${GITHAB_GIT_NAME:-${DNAME:-${USERNAME:-Claude}}}"; fi
   if [ -z "$(git config --global user.email 2>/dev/null)" ]; then git config --global user.email "${GITHAB_GIT_EMAIL:-${EMAIL:-claude@users.githab}}"; fi

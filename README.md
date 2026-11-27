@@ -48,6 +48,13 @@ git push -o mr.create -o mr.title="Fix x" -o mr.description="Closes #3" origin H
 curl -H "Authorization: Bearer ghb_…" https://githab.davebuilds.net/api/v1/repos
 ```
 
+Private branches in a public repository are only visible when git sends your token, and git only answers auth challenges — so set this once (git ≥ 2.46), or use the header variant for older git:
+
+```bash
+git config --global http.https://githab.davebuilds.net/.proactiveAuth basic
+git config --global http.https://githab.davebuilds.net/.extraHeader "X-Githab-Token: ghb_…"
+```
+
 Public repositories: anonymous `git clone https://githab.davebuilds.net/git/<owner>/<repo>.git`, read-only web view at `https://githab.davebuilds.net/p/<owner>/<repo>`.
 
 ## Development & deployment

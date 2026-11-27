@@ -149,7 +149,13 @@ async function runImport(env: Env, repo: Repo, actor: User | null, url: string, 
     if (res.head) await env.DB.prepare("UPDATE repos SET default_branch = ? WHERE id = ?").bind(res.head.replace(/^refs\/heads\//, ""), repo.id).run();
     let issueNote = "";
     const m = /github\.com[/:]([^/]+)\/([^/.]+)/.exec(url);
-    if (issues && m) issueNote = await importGithubIssues(env, repo, actor, m[1], m[2], token && !token.includes(":") ? token : token?.split(":")[1] ?? null);
+    if (issues && m) {
+      try {
+        issueNote = await importGithubIssues(env, repo, actor, m[1], m[2], token && !token.includes(":") ? token : token?.split(":")[1] ?? null);
+      } catch (e) {
+        issueNote = ` — issue import stopped: ${(e as Error).message}${token ? "" : " (unauthenticated GitHub API requests are limited to 60/hour; provide a token)"}`;
+      }
+    }
     await env.DB.prepare("UPDATE repos SET import_status = ?, pushed_at = ? WHERE id = ?").bind(`done: ${res.refs} refs, ${res.objects} objects${issueNote}`, now(), repo.id).run();
     await logActivity(env, repo.id, actor?.id ?? null, "repo.import", { url, refs: res.refs, objects: res.objects });
   } catch (e) {

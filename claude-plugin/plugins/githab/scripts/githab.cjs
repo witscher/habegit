@@ -135,9 +135,13 @@ async function main() {
       const dir = pos[1] || pos[0].split("/")[1];
       const t = token();
       const helper = path.join(__dirname, "git-credential-githab.sh");
-      const cfg = t ? `-c credential.${URL_}.helper= -c credential.${URL_}.helper='!"${helper}"'` : "";
+      const cfg = t ? `-c credential.${URL_}.helper= -c credential.${URL_}.helper='!"${helper}"' -c http.proactiveAuth=basic` : "";
       execSync(`git ${cfg} clone ${URL_}/git/${pos[0]}.git "${dir}"`, { stdio: "inherit" });
-      if (t) execSync(`git -C "${dir}" config credential.${URL_}.helper '!"${helper}"'`);
+      if (t) {
+        execSync(`git -C "${dir}" config credential.${URL_}.helper '!"${helper}"'`);
+        // send credentials up front so private branches of public repos are visible (git >= 2.46)
+        execSync(`git -C "${dir}" config http.proactiveAuth basic`);
+      }
       return;
     }
     case "branches": {

@@ -433,7 +433,11 @@ async function tokensPage(c: C, fresh?: { token: string; name: string }) {
                     <Icon name="copy" /> Copy
                   </button>
                 </div>
-                <pre class="secret small mt8" style="user-select:text">{`git clone https://x:${fresh.token}@${new URL(c.env.PUBLIC_URL).host}/git/OWNER/REPO.git\n# or store it once:\ngit config --global credential.${c.env.PUBLIC_URL}.username token\n# and enter the token as password when git asks`}</pre>
+                <pre class="secret small mt8" style="user-select:text">{`git clone https://x:${fresh.token}@${new URL(c.env.PUBLIC_URL).host}/git/OWNER/REPO.git\n# or store it once:\ngit config --global credential.${c.env.PUBLIC_URL}.username token\n# and enter the token as password when git asks.
+# Public repos with private branches: send credentials up front (git >= 2.46)
+git config --global http.${c.env.PUBLIC_URL}/.proactiveAuth basic
+# or, for any git version:
+git config --global http.${c.env.PUBLIC_URL}/.extraHeader "X-Githab-Token: ${fresh.token}"`}</pre>
               </div>
             ) : null}
             <div class="box">

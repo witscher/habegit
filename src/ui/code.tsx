@@ -49,6 +49,11 @@ function CloneMenu({ v, ref }: { v: RV; ref: string }) {
         <p class="small muted mt8">
           {v.rc.repo.visibility === "public" ? "Anonymous clone works for public branches. " : ""}Authenticate with any username and a <a href="/settings/tokens">personal access token</a> as password.
         </p>
+        {v.rc.repo.visibility === "public" && parseJsonArray(v.rc.repo.private_branches).length && v.canTriage ? (
+          <p class="small muted">
+            This public repository has private branches. git only sends credentials when challenged, so to see them run once: <code>git config --global http.{new URL(v.c.env.PUBLIC_URL).origin}/.proactiveAuth basic</code> (git ≥ 2.46).
+          </p>
+        ) : null}
         <hr />
         <a href={`${v.base}/archive/${encPath(ref)}.tar.gz`} style="padding:6px 0">
           <Icon name="download" /> Download tar.gz
