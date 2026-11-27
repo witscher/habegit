@@ -366,6 +366,23 @@ export class RepoStore extends DurableObject<Env> {
 
   /** Resolve a revision string: full oid, short oid, branch, tag, ref, HEAD. Returns commit oid. */
   async resolveCommit(rev: string, hidden: string[] = []): Promise<string | null> {
+    // support <rev>~N and <rev>^ / <rev>^N suffixes
+    const suffix = /^(.+?)((?:[~^]\d*)+)$/.exec(rev);
+    if (suffix && !(await this.resolveBase(rev, hidden))) {
+      let cur = await this.resolveBase(suffix[1], hidden);
+      for (const m of suffix[2].matchAll(/([~^])(\d*)/g)) {
+        if (!cur) return null;
+        const n = m[2] === "" ? 1 : parseInt(m[2], 10);
+        if (m[1] === "~") {
+          for (let i = 0; i < n && cur; i++) cur = (await this.commitInfo(cur))?.parents[0] ?? null;
+        } else if (n > 0) cur = (await this.commitInfo(cur))?.parents[n - 1] ?? null;
+      }
+      return cur;
+    }
+    return this.resolveBase(rev, hidden);
+  }
+
+  private async resolveBase(rev: string, hidden: string[]): Promise<string | null> {
     const candidates: string[] = [];
     if (rev === "HEAD" || rev === "") candidates.push(this.headTarget());
     else if (rev.startsWith("refs/")) candidates.push(rev);
@@ -826,6 +843,9 @@ export class RepoStore extends DurableObject<Env> {
       console.error("afterPush failed", e);
       return null;
     }
+  }
+  async rpcTreeLastCommits(commit: string, path: string) {
+    return ops.treeLastCommits(this, commit, path);
   }
   async rpcStats() {
     return ops.stats(this);

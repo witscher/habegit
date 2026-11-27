@@ -50,9 +50,11 @@ async function onPush(env: Env, repo: Repo, actor: User | null, updates: RefUpda
     }
     const branch = u.ref.slice(11);
     const deleted = u.new === ZERO_OID;
-    const commits = deleted ? [] : await stub.rpcCommitsBetween(u.old && u.old !== ZERO_OID ? u.old : null, u.new, 50);
+    const created = u.old === ZERO_OID;
+    const base = u.old && !created ? u.old : branch !== repo.default_branch ? repo.default_branch : null;
+    const commits = deleted ? [] : await stub.rpcCommitsBetween(base, u.new, 50);
     if (u.old !== "") {
-      await logActivity(env, repo.id, actor?.id ?? null, deleted ? "branch.delete" : "push", {
+      await logActivity(env, repo.id, actor?.id ?? null, deleted ? "branch.delete" : created ? "branch.create" : "push", {
         branch,
         before: u.old,
         after: u.new,
@@ -71,6 +73,7 @@ async function onPush(env: Env, repo: Repo, actor: User | null, updates: RefUpda
         continue;
       }
       if (mr.head_oid === u.new) continue;
+      if (!commits.length && created) continue;
       await env.DB.prepare("UPDATE merge_requests SET head_oid = ?, updated_at = ? WHERE id = ?").bind(u.new, now(), mr.id).run();
       await addMrEvent(env, repo, mr.id, actor, { type: "pushed", count: commits.length, after: u.new, commits: commits.slice(0, 10).map((c) => ({ oid: c.oid, summary: c.summary })) });
     }

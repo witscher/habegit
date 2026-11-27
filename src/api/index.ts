@@ -308,7 +308,10 @@ api.put("/repos/:o/:r/contents", async (c) => {
   const stub = repoStub(c.env, rc.repo);
   const current = await stub.rpcResolve("refs/heads/" + branch, []);
   let start: string | undefined;
-  if (!current && b.create_branch_from) start = (await stub.rpcResolve(b.create_branch_from, rc.hidden)) ?? undefined;
+  if (!current) {
+    start = (await stub.rpcResolve(b.create_branch_from || rc.repo.default_branch, rc.hidden)) ?? undefined;
+    if (b.create_branch_from && !start) throw new HttpError(400, "create_branch_from not found");
+  }
   try {
     const r = await stub.rpcCommitFiles({
       branch,
@@ -349,6 +352,19 @@ api.get("/repos/:o/:r/compare", async (c) => {
   const cmp = await stub.rpcCompare(base, head);
   const diff = await stub.rpcDiff(cmp.mergeBase, head, { maxBytes: 1_000_000 });
   return c.json({ ...cmp, diff });
+});
+
+api.get("/repos/:o/:r/tree-commits", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const oid = await resolveRef(c, rc, c.req.query("ref"));
+  const r = await repoStub(c.env, rc.repo).rpcTreeLastCommits(oid, (c.req.query("path") ?? "").replace(/^\/+|\/+$/g, ""));
+  return c.json(r, 200, { "cache-control": "private, max-age=300" });
+});
+
+api.post("/markdown", async (c) => {
+  const b = await body<{ text: string; repo?: string }>(c);
+  const { renderMarkdown } = await import("../ui/markdown");
+  return c.json({ html: renderMarkdown(String(b.text ?? "").slice(0, 200000), b.repo ? { repoBase: "/" + b.repo } : {}) });
 });
 
 api.get("/repos/:o/:r/search", async (c) => {

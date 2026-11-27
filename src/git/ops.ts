@@ -450,3 +450,37 @@ export async function searchCode(store: RepoStore, commit: string, query: string
 }
 
 export { parseTag, ZERO_OID };
+
+/** For each entry at `path`, find the most recent first-parent commit that changed it. */
+export async function treeLastCommits(store: RepoStore, commit: string, path: string, maxScan = 4000) {
+  const entriesAt = async (c: string): Promise<Map<string, string>> => {
+    const info = await store.commitInfo(c);
+    if (!info) return new Map();
+    const e = await resolvePath(store, info.tree, path);
+    if (!e || !isTreeMode(e.mode)) return new Map();
+    return new Map((await store.readTree(e.oid)).map((x) => [x.name, x.oid]));
+  };
+  const current = await entriesAt(commit);
+  const remaining = new Set(current.keys());
+  const result: Record<string, { oid: string; summary: string; time: number }> = {};
+  let cur: string | undefined = commit;
+  let curEntries = current;
+  let scanned = 0;
+  while (cur && remaining.size && scanned < maxScan) {
+    scanned++;
+    const info = await store.commitInfo(cur);
+    if (!info) break;
+    const parent = info.parents[0];
+    const parentEntries = parent ? await entriesAt(parent) : new Map<string, string>();
+    for (const name of [...remaining]) {
+      if (curEntries.get(name) !== parentEntries.get(name)) {
+        const row = store.sql.exec("SELECT summary, committer_time FROM commits WHERE oid = ?", cur).toArray()[0];
+        result[name] = { oid: cur, summary: (row?.summary as string) ?? "", time: (row?.committer_time as number) ?? 0 };
+        remaining.delete(name);
+      }
+    }
+    cur = parent;
+    curEntries = parentEntries;
+  }
+  return result;
+}
