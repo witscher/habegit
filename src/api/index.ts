@@ -1,0 +1,605 @@
+import { Hono } from "hono";
+import type { AppEnv, C } from "../lib/ctx";
+import { principal, loadRepo, waitUntil, checkCsrf } from "../lib/ctx";
+import { AuthError, atLeast, canUseToken, TOKEN_PREFIX } from "../lib/auth";
+import { listReposForUser, getUserByName, type Repo, type Issue, type MergeRequest, now, parseJsonArray, logActivity } from "../lib/db";
+import * as S from "../lib/services";
+import { HttpError, repoStub, personFor } from "../lib/services";
+import { randomToken, sha256Hex, uuid, encrypt } from "../lib/crypto";
+import { dec } from "../git/util";
+
+export const api = new Hono<AppEnv>();
+
+api.onError((err, c) => {
+  if (err instanceof HttpError || err instanceof AuthError) return c.json({ error: err.message }, err.status as 400);
+  console.error("api error", err);
+  return c.json({ error: (err as Error).message || "internal error" }, 500);
+});
+
+api.use("*", async (c, next) => {
+  const p = await principal(c);
+  checkCsrf(c, p);
+  await next();
+});
+
+async function body<T = Record<string, unknown>>(c: C): Promise<T> {
+  try {
+    return (await c.req.json()) as T;
+  } catch {
+    throw new HttpError(400, "invalid JSON body");
+  }
+}
+
+async function requireUser(c: C, scope: "read" | "write" | "admin" = "read") {
+  const p = await principal(c);
+  if (!p.user) throw new HttpError(401, "authentication required");
+  if (!canUseToken(p, scope)) throw new HttpError(403, `token scope '${p.tokenScope}' is insufficient (needs ${scope})`);
+  return p.user;
+}
+
+export function repoJson(env: { PUBLIC_URL: string }, r: Repo) {
+  return {
+    id: r.id,
+    owner: r.owner,
+    name: r.name,
+    full_name: `${r.owner}/${r.name}`,
+    description: r.description,
+    visibility: r.visibility,
+    default_branch: r.default_branch,
+    private_branches: parseJsonArray(r.private_branches),
+    archived: !!r.archived,
+    clone_url: `${env.PUBLIC_URL}/git/${r.owner}/${r.name}.git`,
+    web_url: `${env.PUBLIC_URL}/${r.owner}/${r.name}`,
+    created_at: iso(r.created_at),
+    updated_at: iso(r.updated_at),
+    pushed_at: iso(r.pushed_at),
+    import_status: r.import_status,
+  };
+}
+
+const iso = (t: number | null | undefined) => (t ? new Date(t * 1000).toISOString() : null);
+
+export function issueJson(i: Issue) {
+  return {
+    number: i.number,
+    title: i.title,
+    body: i.body,
+    state: i.state,
+    state_reason: i.state_reason,
+    status: i.status,
+    priority: i.priority,
+    labels: (i.labels ?? []).map((l) => l.name),
+    author: i.author_name ?? null,
+    assignee: i.assignee_name ?? null,
+    milestone: i.milestone_id ? { id: i.milestone_id, title: i.milestone_title } : null,
+    start_date: i.start_date,
+    due_date: i.due_date,
+    estimate: i.estimate,
+    comments: i.comment_count ?? 0,
+    repository: i.repo_owner ? `${i.repo_owner}/${i.repo_name}` : undefined,
+    created_at: iso(i.created_at),
+    updated_at: iso(i.updated_at),
+    closed_at: iso(i.closed_at),
+  };
+}
+
+export function mrJson(m: MergeRequest) {
+  return {
+    number: m.number,
+    title: m.title,
+    body: m.body,
+    state: m.state,
+    draft: !!m.draft,
+    source_branch: m.source_branch,
+    target_branch: m.target_branch,
+    head: m.head_oid,
+    author: m.author_name ?? null,
+    merged_by: m.merged_by_name ?? null,
+    merge_commit: m.merge_commit,
+    comments: m.comment_count ?? 0,
+    created_at: iso(m.created_at),
+    updated_at: iso(m.updated_at),
+    merged_at: iso(m.merged_at),
+    closed_at: iso(m.closed_at),
+  };
+}
+
+// ------------------------------------------------------------------ user & tokens
+api.get("/user", async (c) => {
+  const u = await requireUser(c);
+  return c.json({ id: u.id, username: u.username, email: u.email, display_name: u.display_name, is_admin: !!u.is_admin });
+});
+
+api.get("/user/tokens", async (c) => {
+  const u = await requireUser(c, "admin");
+  const r = await c.env.DB.prepare("SELECT id, name, prefix, scope, repo_ids, created_at, last_used_at, expires_at FROM tokens WHERE user_id = ? ORDER BY created_at DESC").bind(u.id).all();
+  return c.json(r.results);
+});
+
+export async function createToken(c: C, userId: string, name: string, scope: string, expiresDays: number | null, repoIds: string[] | null) {
+  if (!name.trim()) throw new HttpError(400, "token name required");
+  if (!["read", "write", "admin"].includes(scope)) throw new HttpError(400, "invalid scope");
+  const token = TOKEN_PREFIX + randomToken(36);
+  const id = uuid();
+  await c.env.DB.prepare("INSERT INTO tokens (id, user_id, name, token_hash, prefix, scope, repo_ids, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, userId, name.trim(), await sha256Hex(token), token.slice(0, 10), scope, repoIds && repoIds.length ? JSON.stringify(repoIds) : null, now(), expiresDays ? now() + expiresDays * 86400 : null)
+    .run();
+  return { id, token };
+}
+
+api.post("/user/tokens", async (c) => {
+  const u = await requireUser(c, "admin");
+  const b = await body<{ name: string; scope?: string; expires_days?: number; repos?: string[] }>(c);
+  const repoIds: string[] = [];
+  for (const full of b.repos ?? []) {
+    const [o, n] = full.split("/");
+    const rc = await loadRepo(c, o, n, "read");
+    repoIds.push(rc.repo.id);
+  }
+  const t = await createToken(c, u.id, b.name ?? "", b.scope ?? "write", b.expires_days ?? null, repoIds);
+  return c.json(t, 201);
+});
+
+api.delete("/user/tokens/:id", async (c) => {
+  const u = await requireUser(c, "admin");
+  await c.env.DB.prepare("DELETE FROM tokens WHERE id = ? AND user_id = ?").bind(c.req.param("id"), u.id).run();
+  return c.body(null, 204);
+});
+
+api.get("/users", async (c) => {
+  await requireUser(c);
+  const r = await c.env.DB.prepare("SELECT username, display_name FROM users WHERE is_service = 0 ORDER BY username").all();
+  return c.json(r.results);
+});
+
+// ------------------------------------------------------------------ repos
+api.get("/repos", async (c) => {
+  const p = await principal(c);
+  const q = c.req.query("q");
+  const owner = c.req.query("owner");
+  const ownerUser = owner ? await getUserByName(c.env, owner) : null;
+  let repos = await listReposForUser(c.env, p.user, { q, ownerId: ownerUser?.id });
+  if (p.via === "token" && p.tokenRepoIds) repos = repos.filter((r) => p.tokenRepoIds!.includes(r.id) || r.visibility === "public");
+  return c.json(repos.map((r) => repoJson(c.env, r)));
+});
+
+api.post("/repos", async (c) => {
+  const u = await requireUser(c, "write");
+  const b = await body<{ name: string; description?: string; visibility?: "public" | "private"; default_branch?: string; readme?: boolean; private_branches?: string[] }>(c);
+  const repo = await S.createRepo(c.env, u, { name: b.name, description: b.description, visibility: b.visibility === "public" ? "public" : "private", defaultBranch: b.default_branch, readme: b.readme, privateBranches: b.private_branches });
+  return c.json(repoJson(c.env, repo), 201);
+});
+
+api.post("/repos/import", async (c) => {
+  const u = await requireUser(c, "write");
+  const b = await body<{ url: string; name?: string; token?: string; visibility?: "public" | "private"; issues?: boolean; description?: string }>(c);
+  if (!/^https:\/\//.test(b.url ?? "")) throw new HttpError(400, "url must be an https git URL");
+  const name = b.name || b.url.replace(/\/+$/, "").split("/").pop()!.replace(/\.git$/, "");
+  const repo = await S.createRepo(c.env, u, { name, description: b.description, visibility: b.visibility === "public" ? "public" : "private" });
+  await c.env.DB.prepare("UPDATE repos SET import_status = 'queued' WHERE id = ?").bind(repo.id).run();
+  S.emit(c.env, waitUntil(c), { kind: "import", repoId: repo.id, actorId: u.id, url: b.url, auth: b.token ? await encrypt(c.env.ENCRYPTION_KEY, b.token) : null, issues: !!b.issues });
+  return c.json(repoJson(c.env, { ...repo, import_status: "queued" }), 202);
+});
+
+api.get("/repos/:o/:r", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const refs = await repoStub(c.env, rc.repo).rpcRefs(rc.hidden);
+  return c.json({ ...repoJson(c.env, rc.repo), permission: rc.level, empty: refs.empty, branches: refs.branches.length, tags: refs.tags.length });
+});
+
+api.patch("/repos/:o/:r", async (c) => {
+  await requireUser(c, "admin");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "admin");
+  const b = await body<{ description?: string; visibility?: string; default_branch?: string; private_branches?: string[]; archived?: boolean }>(c);
+  const sets: string[] = [];
+  const binds: unknown[] = [];
+  if (b.description !== undefined) sets.push("description = ?"), binds.push(b.description);
+  if (b.visibility === "public" || b.visibility === "private") sets.push("visibility = ?"), binds.push(b.visibility);
+  if (b.private_branches) sets.push("private_branches = ?"), binds.push(JSON.stringify(b.private_branches.map(String)));
+  if (b.archived !== undefined) sets.push("archived = ?"), binds.push(b.archived ? 1 : 0);
+  if (b.default_branch) {
+    const ok = await repoStub(c.env, rc.repo).rpcResolve("refs/heads/" + b.default_branch, []);
+    if (!ok) throw new HttpError(400, "branch does not exist");
+    await repoStub(c.env, rc.repo).rpcSetHead(b.default_branch);
+    sets.push("default_branch = ?"), binds.push(b.default_branch);
+  }
+  if (sets.length) await c.env.DB.prepare(`UPDATE repos SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`).bind(...binds, now(), rc.repo.id).run();
+  const rc2 = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  return c.json(repoJson(c.env, rc2.repo));
+});
+
+api.delete("/repos/:o/:r", async (c) => {
+  await requireUser(c, "admin");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "admin");
+  await S.deleteRepo(c.env, rc.repo);
+  return c.body(null, 204);
+});
+
+// ------------------------------------------------------------------ code
+api.get("/repos/:o/:r/branches", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const refs = await repoStub(c.env, rc.repo).rpcRefs(rc.hidden);
+  const priv = parseJsonArray(rc.repo.private_branches);
+  const { matchesAny } = await import("../git/util");
+  return c.json(refs.branches.map((b) => ({ ...b, default: b.name === rc.repo.default_branch, private: matchesAny("refs/heads/" + b.name, priv) })));
+});
+
+api.post("/repos/:o/:r/branches", async (c) => {
+  await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
+  const b = await body<{ name: string; from?: string }>(c);
+  if (!/^[A-Za-z0-9._\/-]+$/.test(b.name ?? "") || b.name.includes("..")) throw new HttpError(400, "invalid branch name");
+  const stub = repoStub(c.env, rc.repo);
+  const from = await stub.rpcResolve(b.from || rc.repo.default_branch, rc.hidden);
+  if (!from) throw new HttpError(400, "start point not found");
+  try {
+    await stub.rpcUpdateRef("refs/heads/" + b.name, "0".repeat(40), from);
+  } catch (e) {
+    throw new HttpError(409, (e as Error).message);
+  }
+  S.emit(c.env, waitUntil(c), { kind: "push", repoId: rc.repo.id, actorId: rc.p.user!.id, updates: [{ ref: "refs/heads/" + b.name, old: "0".repeat(40), new: from }] });
+  return c.json({ name: b.name, oid: from }, 201);
+});
+
+api.delete("/repos/:o/:r/branches/*", async (c) => {
+  await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
+  const name = decodeURIComponent(c.req.path.split("/branches/")[1]);
+  if (name === rc.repo.default_branch) throw new HttpError(400, "cannot delete the default branch");
+  const stub = repoStub(c.env, rc.repo);
+  const cur = await stub.rpcResolve("refs/heads/" + name, []);
+  if (!cur) throw new HttpError(404, "branch not found");
+  const rules = await import("../lib/db").then((m) => m.getBranchRules(c.env, rc.repo.id));
+  const { matchesAny } = await import("../git/util");
+  const rule = rules.find((r) => matchesAny("refs/heads/" + name, [r.pattern]));
+  if (rule && !rule.allow_delete) throw new HttpError(403, "branch is protected");
+  await stub.rpcUpdateRef("refs/heads/" + name, cur, "0".repeat(40));
+  S.emit(c.env, waitUntil(c), { kind: "push", repoId: rc.repo.id, actorId: rc.p.user!.id, updates: [{ ref: "refs/heads/" + name, old: cur, new: "0".repeat(40) }] });
+  return c.body(null, 204);
+});
+
+api.get("/repos/:o/:r/tags", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  return c.json((await repoStub(c.env, rc.repo).rpcRefs(rc.hidden)).tags);
+});
+
+async function resolveRef(c: C, rc: { repo: Repo; hidden: string[] }, ref?: string) {
+  const oid = await repoStub(c.env, rc.repo).rpcResolve(ref || rc.repo.default_branch, rc.hidden);
+  if (!oid) throw new HttpError(404, `ref '${ref || rc.repo.default_branch}' not found`);
+  return oid;
+}
+
+api.get("/repos/:o/:r/tree", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const oid = await resolveRef(c, rc, c.req.query("ref"));
+  const path = (c.req.query("path") ?? "").replace(/^\/+|\/+$/g, "");
+  if (c.req.query("recursive")) return c.json({ commit: oid, files: await repoStub(c.env, rc.repo).rpcFileList(oid) });
+  const t = await repoStub(c.env, rc.repo).rpcTree(oid, path);
+  if (!t) throw new HttpError(404, "path not found");
+  return c.json({ commit: oid, path, ...t });
+});
+
+api.get("/repos/:o/:r/contents", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const oid = await resolveRef(c, rc, c.req.query("ref"));
+  const path = (c.req.query("path") ?? "").replace(/^\/+/, "");
+  const b = await repoStub(c.env, rc.repo).rpcBlob(oid, path, 5_000_000);
+  if (!b) throw new HttpError(404, "file not found");
+  if (c.req.query("raw")) return new Response(b.data, { headers: { "content-type": b.binary ? "application/octet-stream" : "text/plain; charset=utf-8" } });
+  let content: string;
+  let encoding: "utf-8" | "base64";
+  if (b.binary) {
+    let s = "";
+    for (const x of b.data) s += String.fromCharCode(x);
+    content = btoa(s);
+    encoding = "base64";
+  } else {
+    content = b.text ?? dec.decode(b.data);
+    encoding = "utf-8";
+  }
+  return c.json({ commit: oid, path, oid: b.oid, size: b.size, truncated: b.truncated, encoding, content });
+});
+
+api.put("/repos/:o/:r/contents", async (c) => {
+  const u = await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
+  const b = await body<{ branch?: string; message: string; files: { path: string; content?: string; base64?: string; delete?: boolean; from_path?: string; executable?: boolean }[]; expected_head?: string; create_branch_from?: string }>(c);
+  const branch = b.branch || rc.repo.default_branch;
+  const stub = repoStub(c.env, rc.repo);
+  const current = await stub.rpcResolve("refs/heads/" + branch, []);
+  let start: string | undefined;
+  if (!current && b.create_branch_from) start = (await stub.rpcResolve(b.create_branch_from, rc.hidden)) ?? undefined;
+  try {
+    const r = await stub.rpcCommitFiles({
+      branch,
+      expectedOid: b.expected_head ?? current,
+      startFrom: start,
+      changes: (b.files ?? []).map((f) => ({ path: f.path, content: f.content, base64: f.base64, delete: f.delete, fromPath: f.from_path, executable: f.executable })),
+      message: b.message || "Update files",
+      author: personFor(u),
+    });
+    S.emit(c.env, waitUntil(c), { kind: "push", repoId: rc.repo.id, actorId: u.id, updates: [{ ref: "refs/heads/" + branch, old: current ?? "0".repeat(40), new: r.oid }] });
+    return c.json({ commit: r.oid, branch }, 201);
+  } catch (e) {
+    throw new HttpError(409, (e as Error).message);
+  }
+});
+
+api.get("/repos/:o/:r/commits", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const oid = await resolveRef(c, rc, c.req.query("ref"));
+  const r = await repoStub(c.env, rc.repo).rpcLog(oid, { path: c.req.query("path"), skip: parseInt(c.req.query("skip") ?? "0", 10), limit: parseInt(c.req.query("limit") ?? "30", 10) });
+  return c.json({ commits: r.entries.map((e) => ({ oid: e.oid, summary: e.summary, message: e.message, author: e.author, committer: e.committer, parents: e.parents })), has_more: r.hasMore });
+});
+
+api.get("/repos/:o/:r/commits/:oid", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const oid = await resolveRef(c, rc, c.req.param("oid"));
+  const stub = repoStub(c.env, rc.repo);
+  const commit = await stub.rpcCommit(oid);
+  const diff = await stub.rpcDiff(commit.parents[0] ?? null, oid, { maxBytes: 1_000_000 });
+  return c.json({ commit, diff: c.req.query("patch") === "0" ? undefined : diff });
+});
+
+api.get("/repos/:o/:r/compare", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const base = await resolveRef(c, rc, c.req.query("base"));
+  const head = await resolveRef(c, rc, c.req.query("head"));
+  const stub = repoStub(c.env, rc.repo);
+  const cmp = await stub.rpcCompare(base, head);
+  const diff = await stub.rpcDiff(cmp.mergeBase, head, { maxBytes: 1_000_000 });
+  return c.json({ ...cmp, diff });
+});
+
+api.get("/repos/:o/:r/search", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const oid = await resolveRef(c, rc, c.req.query("ref"));
+  const q = c.req.query("q") ?? "";
+  if (q.length < 2) throw new HttpError(400, "query too short");
+  return c.json(await repoStub(c.env, rc.repo).rpcSearch(oid, q, 100));
+});
+
+// ------------------------------------------------------------------ issues
+function issueFilter(c: C): S.IssueFilter {
+  const q = c.req.query();
+  return {
+    state: (q.state as "open") ?? "open",
+    label: q.label,
+    milestoneId: q.milestone === "none" ? "none" : q.milestone ? parseInt(q.milestone, 10) : undefined,
+    assignee: q.assignee,
+    author: q.author,
+    status: q.status,
+    q: q.q,
+    sort: q.sort as "created",
+    limit: Math.min(parseInt(q.limit ?? "50", 10), 200),
+    offset: parseInt(q.offset ?? "0", 10),
+  };
+}
+
+api.get("/issues", async (c) => {
+  const p = await principal(c);
+  const repos = await listReposForUser(c.env, p.user, {});
+  const r = await S.listIssues(c.env, repos.map((x) => x.id), issueFilter(c));
+  return c.json({ total: r.total, issues: r.issues.map(issueJson) });
+});
+
+api.get("/repos/:o/:r/issues", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const r = await S.listIssues(c.env, [rc.repo.id], issueFilter(c));
+  return c.json({ total: r.total, issues: r.issues.map(issueJson) });
+});
+
+function issueInput(b: Record<string, unknown>): S.IssueInput {
+  const i: S.IssueInput = {};
+  if (b.title !== undefined) i.title = String(b.title);
+  if (b.body !== undefined) i.body = String(b.body);
+  if (Array.isArray(b.labels)) i.labels = b.labels.map(String);
+  if (b.assignee !== undefined) i.assignee = b.assignee ? String(b.assignee) : null;
+  if (b.milestone !== undefined) i.milestoneId = b.milestone ? Number(b.milestone) : null;
+  if (b.milestone_id !== undefined) i.milestoneId = b.milestone_id ? Number(b.milestone_id) : null;
+  if (b.status !== undefined) i.status = String(b.status);
+  if (b.priority !== undefined) i.priority = String(b.priority);
+  if (b.start_date !== undefined) i.startDate = b.start_date ? String(b.start_date) : null;
+  if (b.due_date !== undefined) i.dueDate = b.due_date ? String(b.due_date) : null;
+  if (b.estimate !== undefined) i.estimate = b.estimate === null ? null : Number(b.estimate);
+  if (b.state === "open" || b.state === "closed") i.state = b.state;
+  if (b.state_reason !== undefined) i.stateReason = String(b.state_reason);
+  return i;
+}
+
+api.post("/repos/:o/:r/issues", async (c) => {
+  const u = await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "public");
+  const b = await body(c);
+  const input = issueInput(b);
+  if (!atLeast(rc.level, "write")) {
+    // non-collaborators may open issues on public repos but not triage them
+    delete input.assignee, delete input.milestoneId, delete input.status, delete input.priority, delete input.labels;
+  }
+  const issue = await S.createIssue(c.env, rc.repo, u, input, waitUntil(c));
+  return c.json(issueJson(issue), 201);
+});
+
+api.get("/repos/:o/:r/issues/:n", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const issue = await S.getIssue(c.env, rc.repo.id, parseInt(c.req.param("n"), 10));
+  if (!issue) throw new HttpError(404, "issue not found");
+  const comments = await S.listComments(c.env, "issue", issue.id);
+  return c.json({
+    ...issueJson(issue),
+    timeline: comments.map((x) => ({ id: x.id, kind: x.kind, author: x.author_name ?? null, body: x.body, event: x.data ? JSON.parse(x.data) : undefined, created_at: iso(x.created_at) })),
+  });
+});
+
+api.patch("/repos/:o/:r/issues/:n", async (c) => {
+  const u = await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
+  const issue = await S.updateIssue(c.env, rc.repo, u, parseInt(c.req.param("n"), 10), issueInput(await body(c)), waitUntil(c));
+  return c.json(issueJson(issue));
+});
+
+api.post("/repos/:o/:r/issues/:n/move", async (c) => {
+  const u = await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
+  const b = await body<{ status: string; position?: number }>(c);
+  const issue = await S.moveIssue(c.env, rc.repo, u, parseInt(c.req.param("n"), 10), b.status, b.position ?? Date.now() / 1000, waitUntil(c));
+  return c.json(issueJson(issue));
+});
+
+api.post("/repos/:o/:r/issues/:n/comments", async (c) => {
+  const u = await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "public");
+  const issue = await S.getIssue(c.env, rc.repo.id, parseInt(c.req.param("n"), 10));
+  if (!issue) throw new HttpError(404, "issue not found");
+  const b = await body<{ body: string }>(c);
+  const cm = await S.addComment(c.env, rc.repo, u, "issue", issue, b.body ?? "", waitUntil(c));
+  return c.json({ id: cm.id, author: cm.author_name, body: cm.body, created_at: iso(cm.created_at) }, 201);
+});
+
+api.patch("/comments/:id", async (c) => {
+  const u = await requireUser(c, "write");
+  const b = await body<{ body: string }>(c);
+  await S.editComment(c.env, u, parseInt(c.req.param("id"), 10), b.body ?? "", !!u.is_admin);
+  return c.json({ ok: true });
+});
+
+api.delete("/comments/:id", async (c) => {
+  const u = await requireUser(c, "write");
+  await S.deleteComment(c.env, u, parseInt(c.req.param("id"), 10), !!u.is_admin);
+  return c.body(null, 204);
+});
+
+// ------------------------------------------------------------------ labels / milestones / roadmap
+api.get("/repos/:o/:r/labels", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  return c.json(await S.listLabels(c.env, rc.repo.id));
+});
+api.post("/repos/:o/:r/labels", async (c) => {
+  await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
+  const b = await body<{ name: string; color?: string; description?: string }>(c);
+  await S.upsertLabel(c.env, rc.repo.id, b);
+  return c.json({ ok: true }, 201);
+});
+
+api.get("/repos/:o/:r/milestones", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  return c.json(await S.listMilestones(c.env, [rc.repo.id], (c.req.query("state") as "open") ?? "all"));
+});
+api.post("/repos/:o/:r/milestones", async (c) => {
+  await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
+  const b = await body<{ title: string; description?: string; start_date?: string; due_date?: string }>(c);
+  const id = await S.upsertMilestone(c.env, rc.repo.id, { title: b.title, description: b.description, startDate: b.start_date, dueDate: b.due_date });
+  return c.json(await S.getMilestone(c.env, rc.repo.id, id), 201);
+});
+api.patch("/repos/:o/:r/milestones/:id", async (c) => {
+  await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
+  const id = parseInt(c.req.param("id"), 10);
+  const cur = await S.getMilestone(c.env, rc.repo.id, id);
+  if (!cur) throw new HttpError(404, "milestone not found");
+  const b = await body<{ title?: string; description?: string; start_date?: string | null; due_date?: string | null; state?: "open" | "closed" }>(c);
+  await S.upsertMilestone(c.env, rc.repo.id, {
+    id,
+    title: b.title ?? cur.title,
+    description: b.description ?? cur.description,
+    startDate: b.start_date !== undefined ? b.start_date : cur.start_date,
+    dueDate: b.due_date !== undefined ? b.due_date : cur.due_date,
+    state: b.state ?? cur.state,
+  });
+  return c.json(await S.getMilestone(c.env, rc.repo.id, id));
+});
+
+api.get("/repos/:o/:r/roadmap", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const d = await S.roadmapData(c.env, [rc.repo.id]);
+  return c.json({ milestones: d.milestones, issues: d.issues.map(issueJson) });
+});
+
+api.get("/roadmap", async (c) => {
+  const p = await principal(c);
+  const repos = await listReposForUser(c.env, p.user, {});
+  const d = await S.roadmapData(c.env, repos.map((r) => r.id));
+  return c.json({ milestones: d.milestones, issues: d.issues.map(issueJson) });
+});
+
+// ------------------------------------------------------------------ merge requests
+api.get("/repos/:o/:r/merge_requests", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const r = await S.listMRs(c.env, rc.repo.id, (c.req.query("state") as "open") ?? "open", 100);
+  return c.json({ counts: r.counts, merge_requests: r.mrs.map(mrJson) });
+});
+
+api.post("/repos/:o/:r/merge_requests", async (c) => {
+  const u = await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
+  const b = await body<{ title: string; body?: string; source_branch: string; target_branch?: string; draft?: boolean }>(c);
+  const mr = await S.createMR(c.env, rc.repo, u, { title: b.title, body: b.body, source: b.source_branch, target: b.target_branch, draft: b.draft }, rc.hidden, waitUntil(c));
+  return c.json({ ...mrJson(mr), web_url: `${c.env.PUBLIC_URL}/${rc.repo.owner}/${rc.repo.name}/merge_requests/${mr.number}` }, 201);
+});
+
+api.get("/repos/:o/:r/merge_requests/:n", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const mr = await S.getMR(c.env, rc.repo.id, parseInt(c.req.param("n"), 10));
+  if (!mr) throw new HttpError(404, "merge request not found");
+  const stub = repoStub(c.env, rc.repo);
+  const src = await stub.rpcResolve("refs/heads/" + mr.source_branch, []);
+  const tgt = await stub.rpcResolve("refs/heads/" + mr.target_branch, []);
+  let compare = null;
+  let mergeability = null;
+  let diff = null;
+  if (src && tgt) {
+    compare = await stub.rpcCompare(tgt, src);
+    if (mr.state === "open") mergeability = await stub.rpcMergeCheck(tgt, src);
+    if (c.req.query("diff") !== "0") diff = await stub.rpcDiff(compare.mergeBase, src, { maxBytes: 800_000 });
+  }
+  const comments = await S.listComments(c.env, "mr", mr.id);
+  return c.json({
+    ...mrJson(mr),
+    web_url: `${c.env.PUBLIC_URL}/${rc.repo.owner}/${rc.repo.name}/merge_requests/${mr.number}`,
+    commits: compare?.commits.map((x) => ({ oid: x.oid, summary: x.summary, author: x.author.name })) ?? [],
+    mergeability,
+    diff,
+    timeline: comments.map((x) => ({ id: x.id, kind: x.kind, author: x.author_name ?? null, body: x.body, path: x.path, line: x.line, event: x.data ? JSON.parse(x.data) : undefined, created_at: iso(x.created_at) })),
+  });
+});
+
+api.patch("/repos/:o/:r/merge_requests/:n", async (c) => {
+  const u = await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
+  const b = await body<{ title?: string; body?: string; state?: "open" | "closed"; draft?: boolean; target_branch?: string }>(c);
+  const mr = await S.updateMR(c.env, rc.repo, u, parseInt(c.req.param("n"), 10), { title: b.title, body: b.body, state: b.state, draft: b.draft, target: b.target_branch }, waitUntil(c));
+  return c.json(mrJson(mr));
+});
+
+api.post("/repos/:o/:r/merge_requests/:n/comments", async (c) => {
+  const u = await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "read");
+  const mr = await S.getMR(c.env, rc.repo.id, parseInt(c.req.param("n"), 10));
+  if (!mr) throw new HttpError(404, "merge request not found");
+  const b = await body<{ body: string; path?: string; line?: number; side?: "old" | "new" }>(c);
+  const cm = await S.addComment(c.env, rc.repo, u, "mr", mr, b.body ?? "", waitUntil(c), b.path && b.line ? { path: b.path, line: b.line, side: b.side ?? "new", commit: mr.head_oid ?? undefined } : undefined);
+  return c.json({ id: cm.id, author: cm.author_name, body: cm.body, created_at: iso(cm.created_at) }, 201);
+});
+
+api.post("/repos/:o/:r/merge_requests/:n/merge", async (c) => {
+  const u = await requireUser(c, "write");
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
+  const b = await body<{ method?: "merge" | "squash" | "ff"; message?: string; delete_branch?: boolean }>(c);
+  const mr = await S.getMR(c.env, rc.repo.id, parseInt(c.req.param("n"), 10));
+  if (!mr) throw new HttpError(404, "merge request not found");
+  const rules = await import("../lib/db").then((m) => m.getBranchRules(c.env, rc.repo.id));
+  void rules;
+  const r = await S.mergeMR(c.env, rc.repo, u, mr.number, { method: b.method ?? "merge", message: b.message, deleteBranch: b.delete_branch }, waitUntil(c));
+  return c.json({ merged: true, commit: r.oid });
+});
+
+// ------------------------------------------------------------------ activity
+api.get("/repos/:o/:r/activity", async (c) => {
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
+  const r = await c.env.DB.prepare("SELECT a.*, u.username AS actor FROM activity a LEFT JOIN users u ON u.id = a.actor_id WHERE a.repo_id = ? ORDER BY a.id DESC LIMIT 50").bind(rc.repo.id).all();
+  return c.json(r.results.map((x) => ({ ...x, data: JSON.parse(String(x.data)) })));
+});
+
+void logActivity;
