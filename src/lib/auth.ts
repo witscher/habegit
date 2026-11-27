@@ -124,7 +124,7 @@ async function serviceUser(env: Env): Promise<User | null> {
 }
 
 export const RESERVED = new Set([
-  "api", "git", "mcp", "p", "static", "new", "import", "settings", "admin", "explore", "roadmap", "login", "logout", "issues", "merge_requests", "search", "help", "favicon.ico", "robots.txt", "cdn-cgi", "assets", "user", "users", "dashboard",
+  "api", "git", "mcp", "register", "token", "authorize", "healthz", "p", "static", "new", "import", "settings", "admin", "explore", "roadmap", "login", "logout", "issues", "merge_requests", "search", "help", "favicon.ico", "robots.txt", "cdn-cgi", "assets", "user", "users", "dashboard",
 ]);
 
 // ------------------------------------------------------------------ tokens

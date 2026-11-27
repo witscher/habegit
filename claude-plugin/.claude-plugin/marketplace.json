@@ -1,18 +1,26 @@
 {
   "name": "githab",
-  "owner": { "name": "witscher" },
+  "owner": {
+    "name": "witscher"
+  },
   "metadata": {
-    "description": "Claude Code plugins for githab — the self-hosted git forge on Cloudflare",
-    "version": "1.0.0"
+    "description": "Claude Code plugins for githab \u2014 the self-hosted git forge on Cloudflare",
+    "version": "1.0.1"
   },
   "plugins": [
     {
       "name": "githab",
       "source": "./plugins/githab",
       "description": "Work with githab repositories from Claude Code (local and cloud sessions): git credentials, automatic clones, MCP tools for issues, board, roadmap and merge requests, and a githab CLI.",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "category": "development",
-      "keywords": ["git", "forge", "issues", "merge-requests", "cloudflare"]
+      "keywords": [
+        "git",
+        "forge",
+        "issues",
+        "merge-requests",
+        "cloudflare"
+      ]
     }
   ]
 }

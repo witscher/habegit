@@ -1,6 +1,6 @@
 {
   "name": "githab",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Use githab (self-hosted git forge on Cloudflare) repositories from Claude Code — including Claude Code cloud sessions: git over HTTPS with a personal access token, auto-clone on session start, MCP tools for issues/board/roadmap/merge requests, and a githab CLI.",
   "author": { "name": "witscher" },
   "homepage": "https://githab.davebuilds.net/settings/claude",

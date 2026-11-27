@@ -3,6 +3,9 @@
     "githab": {
       "type": "http",
       "url": "${GITHAB_URL:-https://githab.davebuilds.net}/mcp",
+      "headers": {
+        "X-Githab-Token": "${GITHAB_TOKEN:-}"
+      },
       "headersHelper": "\"${CLAUDE_PLUGIN_ROOT}/scripts/mcp-headers.sh\""
     }
   }

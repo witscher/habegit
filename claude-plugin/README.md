@@ -43,3 +43,5 @@ and export `GITHAB_TOKEN` (or write it to `~/.config/githab/token`). Locally the
 | `GITHAB_CLONE_DIR` | `~/githab` | clone destination |
 | `GITHAB_CONFIGURE_GIT` | `0` locally, implied in cloud | configure git credentials + clone |
 | `GITHAB_GIT_NAME`, `GITHAB_GIT_EMAIL` | from your githab profile | commit identity if git has none |
+
+How the token reaches each component: git uses a credential helper that reads `GITHAB_TOKEN`; the MCP server gets it as an `X-Githab-Token` header expanded from `GITHAB_TOKEN`. Because Claude Code hides `*_TOKEN` variables from plugin header helpers, the SessionStart hook also stores the token in `~/.config/githab/token` (mode 600) in cloud sessions, and the helper reads it from there. `Authorization` is left untouched so a network secret can be used instead.

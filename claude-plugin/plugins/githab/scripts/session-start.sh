@@ -15,6 +15,11 @@ CLONE_DIR="${GITHAB_CLONE_DIR:-$HOME/githab}"
 CONFIGURE=0
 if [ "$REMOTE" = "true" ] || [ "${GITHAB_CONFIGURE_GIT:-0}" = "1" ]; then CONFIGURE=1; fi
 
+# Persist the token for the MCP headers helper (which can't see *_TOKEN variables) in cloud sessions.
+if [ "$REMOTE" = "true" ] && [ -n "${GITHAB_TOKEN:-${GITHAB_PAT:-}}" ]; then
+  mkdir -p "$HOME/.config/githab" && ( umask 077; printf '%s\n' "${GITHAB_TOKEN:-${GITHAB_PAT:-}}" > "$HOME/.config/githab/token" )
+fi
+
 # Make the CLI available to Bash tool calls.
 if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
   {
