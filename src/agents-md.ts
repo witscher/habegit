@@ -15,8 +15,9 @@ export function agentsMd(env: Env): string {
 habeGit is a private git forge at ${BASE}: git over HTTPS, issues, kanban board, roadmap, merge requests.
 Anyone can browse and clone public repositories without an account. Signing in to the web UI goes through Cloudflare Access; git, the REST API (\`/api/v1\`) and the MCP server (\`/mcp\`) use personal access tokens (\`hbg_…\`).
 
-**You are a coding agent and your user sent you here to connect this machine to habeGit.** Do the steps below in order.
-Every step is safe to repeat; skip steps that are already done. Tell the user briefly what you are doing.
+**You are a coding agent and your user sent you here to connect this machine or this project to habeGit.**
+Always start with Step 0: it shows what is already set up. Then do only the steps that are still missing, in order, and tell the user briefly what you skipped and why.
+On a machine that is already set up, connecting another project usually means only Step 3 — do not sign in again or reinstall the plugin.
 
 Rules:
 - The token is a password. Never print it, echo it, log it, commit it or paste it into chat. It lives only in \`~/.config/habegit/token\` (mode 600) and \`~/.config/habegit/gitconfig\`.
@@ -27,14 +28,49 @@ Rules:
 
 ## Step 0 — Check what is already set up
 
+Run this in the project directory:
+
 \`\`\`bash
-curl -fsS -o /dev/null -w 'server: %{http_code}\\n' ${BASE}/healthz
-t="$HOME/.config/habegit/token"; [ -s "$t" ] && curl -sS -H "Authorization: Bearer $(cat "$t")" ${BASE}/api/v1/user; echo
+URL=${BASE}; t="$HOME/.config/habegit/token"
+echo "server:  $(curl -sS -o /dev/null -w '%{http_code}' "$URL/healthz")"
+if [ -s "$t" ]; then
+  me=$(curl -sS -H "Authorization: Bearer $(cat "$t")" "$URL/api/v1/user")
+  u=$(printf '%s' "$me" | sed -n 's/.*"username":"\\([^"]*\\)".*/\\1/p'); sc=$(printf '%s' "$me" | sed -n 's/.*"token_scope":"\\([^"]*\\)".*/\\1/p')
+  if [ -n "$u" ]; then echo "account: $u (scope \${sc:-?})"; else echo "account: token rejected"; fi
+else echo "account: not signed in"; fi
+git config --global --get-all include.path 2>/dev/null | grep -qx "$HOME/.config/habegit/gitconfig" && [ -s "$HOME/.config/habegit/gitconfig" ] \\
+  && echo "git:     configured" || echo "git:     not configured"
+if command -v claude >/dev/null 2>&1; then
+  claude plugin list 2>/dev/null | grep -q 'habegit@habegit' && echo "plugin:  installed" || echo "plugin:  not installed"
+else echo "plugin:  - (not Claude Code)"; fi
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  rem=$(git remote -v | awk -v u="$URL/git/" 'index($2,u)==1 && $3=="(push)" {print $1" -> "$2; exit}')
+  echo "project: \${rem:-git repository, not on habeGit yet}"
+else echo "project: not a git repository"; fi
 \`\`\`
 
-- \`server: 200\` and a JSON object with \`"username"\` → already signed in, go to **Step 2**.
-- \`server: 200\` but no token, or \`"error"\` → do **Step 1**.
-- \`server: 000\`/\`403\` or a proxy error → the host is blocked. In a Claude Code cloud session see [Cloud sessions](#claude-code-on-the-web-cloud-sessions); otherwise check the network.
+Go through the lines:
+
+| Line | Meaning | Do |
+| --- | --- | --- |
+| \`server: 000\`, \`403\` or a proxy error | host blocked | In a Claude Code cloud session see [Cloud sessions](#claude-code-on-the-web-cloud-sessions); otherwise check the network. Stop here. |
+| \`account: not signed in\` or \`token rejected\` | no valid token | **Step 1** (it also configures git) |
+| \`account: <name> (scope read)\` | token cannot push | **Step 1** again and choose *write* on the approval page |
+| \`account: <name> …\` and \`git: not configured\` | token fine, git include missing | run the git repair below, skip Step 1 |
+| \`account: <name> …\` and \`git: configured\` | signed in | skip Step 1 |
+| \`plugin: not installed\` | — | **Step 2** |
+| \`plugin: installed\` or \`-\` | — | skip Step 2. If you are Claude Code and already see \`mcp__plugin_habegit_habegit__*\` tools, nothing needs reloading. |
+| \`project: origin -> ${BASE}/git/…\` | this project is already on habeGit | skip Step 3; just \`git push\` |
+| \`project: git repository, not on habeGit yet\` / \`not a git repository\` | — | **Step 3**, if the user wants this project on habeGit |
+
+Git repair (token present, git not configured):
+
+\`\`\`bash
+URL=${BASE}; tok=$(cat ~/.config/habegit/token)
+( umask 077; printf '[http "%s/"]\\n\\textraHeader = X-Habegit-Token: %s\\n' "$URL" "$tok" > ~/.config/habegit/gitconfig )
+git config --global --get-all include.path 2>/dev/null | grep -qx "$HOME/.config/habegit/gitconfig" \\
+  || git config --global --add include.path "$HOME/.config/habegit/gitconfig"
+\`\`\`
 
 ## Step 1 — Sign in through the browser
 
@@ -103,27 +139,36 @@ If it was already installed: \`claude plugin marketplace update habegit && claud
 The plugin reads the token from \`~/.config/habegit/token\`, so nothing else needs configuring.
 
 **Then tell the user:** "Run \`/reload-plugins\` (or restart Claude Code) to load the habeGit tools." The MCP tools are named \`mcp__plugin_habegit_habegit__*\` once loaded. Until then, use the REST API below.
+This is only needed once per machine; later sessions load the plugin automatically.
 
-## Step 3 — Create repositories and push
+## Step 3 — Put the project on habeGit
 
-Create a repository (private by default; owner is the signed-in user):
+Skip this step if Step 0 showed \`project: <remote> -> ${BASE}/git/…\` — the project is already there, \`git push\` is enough.
 
-\`\`\`bash
-curl -fsS -X POST ${BASE}/api/v1/repos -H "Authorization: Bearer $(cat ~/.config/habegit/token)" -H 'content-type: application/json' \\
-  -d '{"name":"my-project","description":"…","visibility":"private","readme":false}'
-\`\`\`
+**3a. Make sure it is a git repository with at least one commit.** If Step 0 said \`not a git repository\`: \`git init -b main\`, check that a \`.gitignore\` keeps secrets (\`.env\`, keys), dependencies and build output out, then \`git add -A && git commit -m "Initial commit"\`. Show the user what you are about to commit if it is not obvious.
 
-The response contains \`clone_url\` (\`${BASE}/git/<owner>/<name>.git\`) and \`web_url\`.
-Names: letters, digits, \`-\`, \`_\`, \`.\`. Use \`"readme": true\` for an initial commit, \`"visibility": "public"\` only if the user asked.
-
-Push an existing local project:
+**3b. Create the repository** (private by default; owner is the signed-in user). Use the directory name unless the user named one:
 
 \`\`\`bash
-git remote add origin ${BASE}/git/<owner>/<name>.git   # use another remote name, e.g. habegit, if origin exists
-git push -u origin HEAD
+name=$(basename "$PWD" | tr -c 'A-Za-z0-9._\\n-' '-')
+curl -sS -w '\\nHTTP %{http_code}\\n' -X POST ${BASE}/api/v1/repos -H "Authorization: Bearer $(cat ~/.config/habegit/token)" -H 'content-type: application/json' \\
+  -d "{\\"name\\":\\"$name\\",\\"visibility\\":\\"private\\",\\"readme\\":false}"
 \`\`\`
 
-Pushing to a repository that does not exist yet under your own user creates it (private) — so \`git push\` alone also works.
+- \`HTTP 201\` → the response contains \`clone_url\` (\`${BASE}/git/<owner>/<name>.git\`) and \`web_url\`.
+- \`HTTP 409\` (*already exists*) → do **not** push into it blindly. Ask the user whether it is this project (then push to it) or whether to use another name.
+- Names: letters, digits, \`-\`, \`_\`, \`.\`. Use \`"visibility":"public"\` only if the user asked.
+
+**3c. Add the remote and push.** Keep an existing \`origin\` (e.g. GitHub) and add habeGit as a second remote:
+
+\`\`\`bash
+url=${BASE}/git/<owner>/<name>.git
+if git remote get-url origin >/dev/null 2>&1; then r=habegit; else r=origin; fi
+git remote add "$r" "$url" && git push -u "$r" HEAD && git push "$r" --tags
+\`\`\`
+
+Then give the user the \`web_url\`.
+Pushing to a repository that does not exist yet under your own user also creates it (private), so \`git push\` alone works too.
 With the plugin loaded you can also use the \`create_repository\` MCP tool or \`habegit repo create <name>\`.
 
 Clone: \`git clone ${BASE}/git/<owner>/<name>.git\` — no extra flags, the git include file authenticates.

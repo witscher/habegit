@@ -134,8 +134,8 @@ async function requireUser(c: C): Promise<User> {
 
 /** What a user pastes into their coding agent to get connected. */
 export function agentSnippet(url: string) {
-  return `Set up habeGit for me: read ${url}/AGENTS.md and follow it.
-Sign me in (show me the link and code to approve), configure git and install the Claude Code plugin.
+  return `Connect this project to habeGit: read ${url}/AGENTS.md and follow it.
+Check what is already set up on this machine first and skip it; if I still need to sign in, show me the link and code to approve.
 Then create a private habeGit repository for this project and push it.`;
 }
 
