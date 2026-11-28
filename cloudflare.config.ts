@@ -34,7 +34,7 @@ export default defineConfig({
 			PUBLIC_URL: bindings.text("https://habegit.davebuilds.net"),
 			DB: bindings.d1({
 				name: "habegit",
-				id: "758f4bff-30e7-4e88-af67-1a012ad4da01",
+				id: "2a398299-a81c-4bef-8524-4fefc7596817",
 			}),
 			BLOBS: bindings.r2({
 				name: "habegit-objects",
