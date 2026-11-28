@@ -3,6 +3,8 @@
 #   HABEGIT_URL=https://habegit.davebuilds.net HABEGIT_TOKEN=hbg_… OWNER=david scripts/e2e.sh
 # Creates (via push-to-create) and deletes a temporary repository.
 set -euo pipefail
+# never hand the test token to a credential helper (osxkeychain would store it or block on a dialog)
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0= GIT_TERMINAL_PROMPT=0
 URL="${HABEGIT_URL:-http://localhost:8787}"; URL="${URL%/}"
 : "${HABEGIT_TOKEN:?set HABEGIT_TOKEN}"; : "${OWNER:?set OWNER (your username)}"
 NAME="e2e-$(date +%s)"
@@ -38,10 +40,11 @@ API -X POST "$URL/api/v1/repos/$OWNER/$NAME/merge_requests/$MR/merge" -d '{"meth
 echo "== private branches"
 API -X PATCH "$URL/api/v1/repos/$OWNER/$NAME" -d '{"visibility":"public","private_branches":["secret/*"]}' >/dev/null
 git switch -q -c secret/x && echo s > s.txt && git add . && git commit -qm secret && git push -q "$REMOTE" HEAD
+# anonymous = without the global git config (it may contain the habeGit include file that sends the token)
 ANON="$SCHEME://$HOSTPART/git/$OWNER/$NAME.git"
-REFS_ANON="$(git ls-remote "$ANON")"; REFS_TOK="$(git -c http.extraHeader="X-Habegit-Token: $HABEGIT_TOKEN" ls-remote "$ANON")"
+REFS_ANON="$(GIT_CONFIG_GLOBAL=/dev/null git ls-remote "$ANON")"; REFS_TOK="$(git -c http.extraHeader="X-Habegit-Token: $HABEGIT_TOKEN" ls-remote "$ANON")"
 check '[[ "$REFS_ANON" != *secret/x* ]]' "private branch hidden from anonymous ls-remote"
 git init -q ../anon
-check '! git -C ../anon fetch -q "$ANON" "$(git rev-parse HEAD)"' "private commit not fetchable anonymously"
+check '! GIT_CONFIG_GLOBAL=/dev/null git -C ../anon fetch -q "$ANON" "$(git rev-parse HEAD)"' "private commit not fetchable anonymously"
 check '[[ "$REFS_TOK" == *secret/x* ]]' "private branch visible with token"
 echo "All checks passed."
