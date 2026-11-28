@@ -48,6 +48,8 @@ const P: Record<string, string> = {
   terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
   calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
   user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  menu: '<line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="18" y2="18"/>',
+  compass: '<circle cx="12" cy="12" r="10"/><path d="m16.24 7.76-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z"/>',
 };
 
 export function Icon({ name, class: cls }: { name: keyof typeof P | string; class?: string }) {
@@ -140,7 +142,11 @@ export function Layout({ title, user, nav, children, publicMode, head }: LayoutP
     <html lang="en">
       <head>
         <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+        <meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)" />
+        <meta name="theme-color" content="#161a22" media="(prefers-color-scheme: dark)" />
+        <meta name="apple-mobile-web-app-title" content="habeGit" />
+        <link rel="apple-touch-icon" href="/static/favicon.svg" />
         <title>{title} · habeGit</title>
         <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
         <link rel="stylesheet" href="/static/app.css" />
@@ -151,6 +157,32 @@ export function Layout({ title, user, nav, children, publicMode, head }: LayoutP
       <body>
         <header class="top">
           <div class="inner">
+            <details class="dropdown mnav">
+              <summary class="btn ghost icon-btn" aria-label="Menu">
+                <Icon name="menu" />
+              </summary>
+              <div class="menu">
+                {!publicMode && (
+                  <form class="msearch" action="/explore" method="get">
+                    <input type="search" name="q" placeholder="Search repositories…" aria-label="Search repositories" />
+                  </form>
+                )}
+                {(publicMode
+                  ? [["explore", "/p", "compass", "Explore"]]
+                  : [
+                      ["home", "/", "home", "Dashboard"],
+                      ["issues", "/issues", "issue", "Issues"],
+                      ["mrs", "/merge_requests", "mr", "Merge requests"],
+                      ["roadmap", "/roadmap", "roadmap", "Roadmap"],
+                      ["explore", "/explore", "compass", "Explore"],
+                    ]
+                ).map(([k, href, icon, label]) => (
+                  <a href={href} class={nav === k ? "sel" : ""}>
+                    <Icon name={icon} /> {label}
+                  </a>
+                ))}
+              </div>
+            </details>
             <a class="logo" href={publicMode ? "/p" : "/"}>
               {LOGO}
               <span>habeGit</span>
@@ -186,9 +218,9 @@ export function Layout({ title, user, nav, children, publicMode, head }: LayoutP
               </form>
             )}
             {!publicMode && user ? (
-              <div class="row" style={publicMode ? "margin-left:auto" : ""}>
+              <div class="row top-actions">
                 <details class="dropdown">
-                  <summary class="btn ghost" title="Create">
+                  <summary class="btn ghost icon-btn" title="Create" aria-label="Create">
                     <Icon name="plus" />
                   </summary>
                   <div class="menu">
@@ -201,7 +233,7 @@ export function Layout({ title, user, nav, children, publicMode, head }: LayoutP
                   </div>
                 </details>
                 <details class="dropdown">
-                  <summary title={user.username}>
+                  <summary title={user.username} aria-label="Account menu">
                     <Avatar name={user.username} size="md" />
                   </summary>
                   <div class="menu">

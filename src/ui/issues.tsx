@@ -739,7 +739,7 @@ export function Roadmap({ milestones, issues, from, months, showRepo, compact }:
   return (
     <div class="roadmap">
       <div class="rm-grid">
-        <div class="rm-row rm-head" style="grid-template-columns:280px 1fr">
+        <div class="rm-row rm-head" style="grid-template-columns:var(--rm-label) 1fr">
           <div class="rm-label" style="background:var(--bg2)">
             <strong>{milestones.length} milestones</strong>
           </div>
@@ -810,7 +810,7 @@ export function Roadmap({ milestones, issues, from, months, showRepo, compact }:
         {!groups.length ? <EmptyState icon="roadmap" title="Nothing scheduled yet">
           <p class="muted">Create milestones with start and due dates, or give issues a schedule, to see them here.</p>
         </EmptyState> : null}
-        <div class="rm-today" style={`left:calc(280px + (100% - 280px) * ${pct(today) / 100})`} title="Today"></div>
+        <div class="rm-today" style={`left:calc(var(--rm-label) + (100% - var(--rm-label)) * ${pct(today) / 100})`} title="Today"></div>
       </div>
     </div>
   );

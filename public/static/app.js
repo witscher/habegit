@@ -341,34 +341,61 @@
         else col.appendChild(dragged);
       });
       col.addEventListener("dragleave", () => col.classList.remove("over"));
-      col.addEventListener("drop", async (e) => {
+      col.addEventListener("drop", (e) => {
         e.preventDefault();
         col.classList.remove("over");
-        if (!dragged) return;
-        const card = dragged;
-        const prev = card.previousElementSibling?.classList.contains("card") ? +card.previousElementSibling.dataset.position : null;
-        const next = card.nextElementSibling?.classList.contains("card") ? +card.nextElementSibling.dataset.position : null;
-        let pos = prev != null && next != null ? (prev + next) / 2 : prev != null ? prev + 1 : next != null ? next - 1 : Date.now() / 1000;
-        card.dataset.position = pos;
-        try {
-          await api(`${board.dataset.board}/issues/${card.dataset.number}/move`, { method: "POST", body: JSON.stringify({ status: col.dataset.status, position: pos }) });
-          $$(".bcol", board).forEach((c) => {
-            const n = $$(".card", c).length;
-            const cnt = $(".counter", c);
-            if (cnt) cnt.textContent = n;
-          });
-          const icon = card.querySelector(".state-icon");
-          if (icon) {
-            const closed = col.dataset.status === "done";
-            icon.classList.toggle("closed", closed);
-            icon.classList.toggle("open", !closed);
-          }
-        } catch (err) {
-          alert("Could not move issue: " + err.message);
-          location.reload();
-        }
+        if (dragged) persistMove(dragged, col);
       });
     });
+    // persist a card's new column + position (after it was placed in the DOM)
+    async function persistMove(card, col) {
+      const prev = card.previousElementSibling?.classList.contains("card") ? +card.previousElementSibling.dataset.position : null;
+      const next = card.nextElementSibling?.classList.contains("card") ? +card.nextElementSibling.dataset.position : null;
+      let pos = prev != null && next != null ? (prev + next) / 2 : prev != null ? prev + 1 : next != null ? next - 1 : Date.now() / 1000;
+      card.dataset.position = pos;
+      try {
+        await api(`${board.dataset.board}/issues/${card.dataset.number}/move`, { method: "POST", body: JSON.stringify({ status: col.dataset.status, position: pos }) });
+        $$(".bcol", board).forEach((c) => {
+          const n = $$(".card", c).length;
+          const cnt = $(".counter", c);
+          if (cnt) cnt.textContent = n;
+        });
+        const icon = card.querySelector(".state-icon");
+        if (icon) {
+          const closed = col.dataset.status === "done";
+          icon.classList.toggle("closed", closed);
+          icon.classList.toggle("open", !closed);
+        }
+      } catch (err) {
+        alert("Could not move issue: " + err.message);
+        location.reload();
+      }
+    }
+    // touch screens: drag and drop is unreliable there, so every card gets a "Move to…" picker
+    if (matchMedia("(hover: none)").matches) {
+      const cols = $$(".bcol", board).map((c) => ({ body: $(".bcol-body", c), label: $(".bcol-head", c).textContent.replace(/\d+\s*$/, "").trim() }));
+      const addPicker = (card) => {
+        const old = $(".card-move", card);
+        if (old) old.parentNode.removeChild(old);
+        const sel = document.createElement("select");
+        sel.className = "card-move";
+        sel.setAttribute("aria-label", "Move to column");
+        const cur = card.closest(".bcol-body");
+        sel.innerHTML = `<option value="">Move to…</option>` + cols.filter((c) => c.body !== cur).map((c) => `<option value="${esc(c.body.dataset.status)}">${esc(c.label)}</option>`).join("");
+        sel.addEventListener("change", async () => {
+          const target = cols.find((c) => c.body.dataset.status === sel.value)?.body;
+          if (!target) return;
+          const form = $(".quick-add", target);
+          if (form) target.insertBefore(card, form);
+          else target.appendChild(card);
+          await persistMove(card, target);
+          addPicker(card);
+          card.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
+        });
+        $(".cm", card)?.appendChild(sel);
+      };
+      $$(".card[draggable=true]", board).forEach(addPicker);
+    }
   }
 
   // ---------------------------------------------------------------- inline MR comments
