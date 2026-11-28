@@ -101,12 +101,27 @@
     const copy = e.target.closest("[data-copy]");
     if (copy) {
       e.preventDefault();
+      let ok = false;
       try {
         await navigator.clipboard.writeText(copy.dataset.copy);
-        const old = copy.innerHTML;
-        copy.innerHTML = "✓";
-        setTimeout(() => (copy.innerHTML = old), 1200);
-      } catch {}
+        ok = true;
+      } catch {
+        // fallback for browsers/contexts without the async clipboard API
+        const ta = document.createElement("textarea");
+        ta.value = copy.dataset.copy;
+        ta.setAttribute("readonly", "");
+        ta.style.cssText = "position:fixed;top:0;left:0;opacity:0;font-size:16px";
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, ta.value.length);
+        try {
+          ok = document.execCommand("copy");
+        } catch {}
+        ta.parentNode.removeChild(ta);
+      }
+      const old = copy.innerHTML;
+      copy.innerHTML = ok ? (copy.dataset.copied ? "✓ " + esc(copy.dataset.copied) : "✓") : "Select and copy";
+      setTimeout(() => (copy.innerHTML = old), 1500);
       return;
     }
     const tog = e.target.closest("[data-toggle]");

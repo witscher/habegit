@@ -132,15 +132,28 @@ async function requireUser(c: C): Promise<User> {
   return p.user;
 }
 
-/** The one line a user gives their coding agent. */
-export function AgentPrompt({ url, compact }: { url: string; compact?: boolean }) {
-  const line = `Set up habeGit from ${url}/AGENTS.md`;
+/** What a user pastes into their coding agent to get connected. */
+export function agentSnippet(url: string) {
+  return `Set up habeGit for me: read ${url}/AGENTS.md and follow it.
+Sign me in (show me the link and code to approve), configure git and install the Claude Code plugin.
+Then create a private habeGit repository for this project and push it.`;
+}
+
+export function AgentSnippet({ url, title }: { url: string; title?: string }) {
+  const text = agentSnippet(url);
   return (
-    <div class={`agent-prompt ${compact ? "compact" : ""}`}>
-      <code>{line}</code>
-      <button class="btn sm" type="button" data-copy={line} title="Copy" aria-label="Copy">
-        <Icon name="copy" />
-      </button>
+    <div class="agent-snippet">
+      <div class="as-head">
+        <Icon name="terminal" />
+        <span class="grow">{title ?? "Copy this into your coding agent"}</span>
+        <button class="btn sm primary" type="button" data-copy={text} data-copied="Copied">
+          <Icon name="copy" /> Copy
+        </button>
+      </div>
+      <pre class="as-body">{text}</pre>
+      <div class="as-foot small muted">
+        Works with Claude Code, Codex and any agent that can run shell commands. Short version: <code>Set up habeGit from {url}/AGENTS.md</code>
+      </div>
     </div>
   );
 }
@@ -167,8 +180,7 @@ async function landing(c: C) {
             habeGit is a git forge for Claude Code, Codex and other coding agents: repositories, issues, merge requests and a roadmap — running entirely on Cloudflare.
           </p>
           <div class="land-prompt">
-            <div class="small muted">Tell your coding agent:</div>
-            <AgentPrompt url={base} />
+            <AgentSnippet url={base} />
           </div>
           <div class="row land-actions" style="justify-content:center">
             <a class="btn primary" href="/AGENTS.md">
@@ -258,9 +270,9 @@ async function dashboard(c: C) {
         {!repos.length ? (
           <div class="hero">
             <h1>Welcome to habeGit, {user.username}</h1>
-            <p class="muted">Let your coding agent set things up — tell it:</p>
+            <p class="muted">Let your coding agent set things up:</p>
             <div class="land-prompt">
-              <AgentPrompt url={c.env.PUBLIC_URL.replace(/\/+$/, "")} />
+              <AgentSnippet url={c.env.PUBLIC_URL.replace(/\/+$/, "")} />
             </div>
             <p class="muted small">Or do it yourself:</p>
             <div class="row" style="justify-content:center">
@@ -295,19 +307,11 @@ async function dashboard(c: C) {
                   </div>
                 ))}
               </div>
-              <div class="box mt16 agent-box">
-                <div class="box-head">
-                  <Icon name="terminal" /> <strong>Connect a coding agent</strong>
-                </div>
-                <div class="box-body">
-                  <AgentPrompt url={c.env.PUBLIC_URL.replace(/\/+$/, "")} compact />
-                  <p class="small muted mt8" style="margin-bottom:0">
-                    The agent follows <a href="/AGENTS.md">AGENTS.md</a> and asks you to approve a code. <a href="/settings/claude">More setup options</a>
-                  </p>
-                </div>
-              </div>
             </aside>
             <div>
+              <div class="mb16">
+                <AgentSnippet url={c.env.PUBLIC_URL.replace(/\/+$/, "")} title="Connect a coding agent — copy this into it" />
+              </div>
               <div class="stat-cards">
                 <a class="stat-card" href="/issues?assignee=me" style="color:inherit;text-decoration:none">
                   <div class="v">{assigned.total}</div>
