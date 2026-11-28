@@ -345,6 +345,12 @@ mcp.post("/", async (c) => {
         const tool = TOOLS.find((t) => t.name === params.name);
         if (!tool) return rpcError(id, -32602, `Unknown tool: ${params.name}`);
         const args = (params.arguments ?? {}) as Json;
+        const missing = (tool.required ?? []).filter((k) => args[k] === undefined || args[k] === null || args[k] === "");
+        const unknown = Object.keys(args).filter((k) => !(k in tool.props));
+        if (missing.length || unknown.length) {
+          const msg = [missing.length ? `missing required argument(s): ${missing.join(", ")}` : "", unknown.length ? `unknown argument(s): ${unknown.join(", ")}` : ""].filter(Boolean).join("; ");
+          return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `Error: ${msg}. Arguments for ${tool.name}: ${Object.keys(tool.props).join(", ")}` }], isError: true } };
+        }
         try {
           const spec = tool.run(args);
           const headers: Record<string, string> = { "content-type": "application/json", "x-habegit-csrf": "1" };

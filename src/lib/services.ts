@@ -282,6 +282,16 @@ export interface IssueInput {
   stateReason?: string | null;
 }
 
+/** A milestone id must belong to the issue's own repository (ids are global). */
+async function checkMilestone(env: Env, repoId: string, id: number | null | undefined) {
+  if (id === null || id === undefined) return;
+  if (!Number.isInteger(id) || !(await getMilestone(env, repoId, id))) throw new HttpError(400, `milestone ${id} does not exist in this repository`);
+}
+
+function checkRange(start: string | null, due: string | null) {
+  if (start && due && start > due) throw new HttpError(400, "start date must be on or before the due date");
+}
+
 function normDate(d: string | null | undefined): string | null {
   if (!d) return null;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new HttpError(400, "dates must be YYYY-MM-DD");
@@ -295,6 +305,8 @@ export async function createIssue(env: Env, repo: Repo, actor: User | null, inpu
   const status = input.status && STATUSES.some((s) => s.key === input.status) ? input.status : "todo";
   const priority = input.priority && (PRIORITIES as readonly string[]).includes(input.priority) ? input.priority : "none";
   const assigneeId = await userIdByName(env, input.assignee ?? null);
+  await checkMilestone(env, repo.id, input.milestoneId);
+  checkRange(normDate(input.startDate), normDate(input.dueDate));
   const res = await env.DB.prepare(
     `INSERT INTO issues (repo_id, number, title, body, status, priority, position, author_id, assignee_id, milestone_id, start_date, due_date, estimate, created_at, updated_at)
      VALUES (?, (SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE repo_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, number`,
@@ -351,9 +363,12 @@ export async function updateIssue(env: Env, repo: Repo, actor: User | null, numb
     }
   }
   if (input.milestoneId !== undefined && input.milestoneId !== issue.milestone_id) {
+    await checkMilestone(env, repo.id, input.milestoneId);
     set("milestone_id", input.milestoneId);
     events.push({ type: "milestone", to: input.milestoneId });
   }
+  if (input.startDate !== undefined || input.dueDate !== undefined)
+    checkRange(input.startDate !== undefined ? normDate(input.startDate) : issue.start_date, input.dueDate !== undefined ? normDate(input.dueDate) : issue.due_date);
   if (input.startDate !== undefined) set("start_date", normDate(input.startDate));
   if (input.dueDate !== undefined) set("due_date", normDate(input.dueDate));
   if (input.estimate !== undefined) set("estimate", input.estimate);
