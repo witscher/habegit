@@ -260,12 +260,10 @@ async function treeView(v: RV, ref: string, oid: string, path: string) {
               </button>
             </div>
           </div>
-          {v.rc.repo.visibility === "public" && !v.publicMode ? (
+          {v.rc.repo.visibility === "public" && v.user ? (
             <div class="sect">
-              <h3>Public page</h3>
-              <a href={`/p/${repo.owner}/${repo.name}`}>
-                <Icon name="external" /> Read-only public view
-              </a>
+              <h3>Public</h3>
+              <span class="small muted">Anyone can read this repository and clone it without signing in — except private branches.</span>
             </div>
           ) : null}
         </aside>

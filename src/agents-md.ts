@@ -13,7 +13,7 @@ export function agentsMd(env: Env): string {
   return `# habeGit — setup guide for coding agents
 
 habeGit is a private git forge at ${BASE}: git over HTTPS, issues, kanban board, roadmap, merge requests.
-The web UI is behind Cloudflare Access; git, the REST API (\`/api/v1\`) and the MCP server (\`/mcp\`) use personal access tokens (\`hbg_…\`).
+Anyone can browse and clone public repositories without an account. Signing in to the web UI goes through Cloudflare Access; git, the REST API (\`/api/v1\`) and the MCP server (\`/mcp\`) use personal access tokens (\`hbg_…\`).
 
 **You are a coding agent and your user sent you here to connect this machine to habeGit.** Do the steps below in order.
 Every step is safe to repeat; skip steps that are already done. Tell the user briefly what you are doing.

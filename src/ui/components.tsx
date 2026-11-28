@@ -135,7 +135,23 @@ export interface LayoutProps {
   wide?: boolean;
 }
 
+const NAV = (signedIn: boolean): [string, string, string, string][] =>
+  signedIn
+    ? [
+        ["home", "/", "home", "Dashboard"],
+        ["issues", "/issues", "issue", "Issues"],
+        ["mrs", "/merge_requests", "mr", "Merge requests"],
+        ["roadmap", "/roadmap", "roadmap", "Roadmap"],
+        ["explore", "/explore", "compass", "Explore"],
+      ]
+    : [
+        ["home", "/", "home", "Home"],
+        ["explore", "/explore", "compass", "Explore"],
+        ["agents", "/AGENTS.md", "terminal", "For agents"],
+      ];
+
 export function Layout({ title, user, nav, children, publicMode, head }: LayoutProps) {
+  const signedIn = !!user && !publicMode;
   return (
     <>
     {raw("<!DOCTYPE html>")}
@@ -149,6 +165,7 @@ export function Layout({ title, user, nav, children, publicMode, head }: LayoutP
         <link rel="apple-touch-icon" href="/static/favicon.svg" />
         <title>{title} · habeGit</title>
         <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+        <link rel="alternate" type="text/markdown" href="/AGENTS.md" title="habeGit setup guide for coding agents" />
         <link rel="stylesheet" href="/static/app.css" />
         <link rel="stylesheet" href="/static/vendor/hl-light.css" media="(prefers-color-scheme: light)" />
         <link rel="stylesheet" href="/static/vendor/hl-dark.css" media="(prefers-color-scheme: dark)" />
@@ -162,62 +179,41 @@ export function Layout({ title, user, nav, children, publicMode, head }: LayoutP
                 <Icon name="menu" />
               </summary>
               <div class="menu">
-                {!publicMode && (
-                  <form class="msearch" action="/explore" method="get">
-                    <input type="search" name="q" placeholder="Search repositories…" aria-label="Search repositories" />
-                  </form>
-                )}
-                {(publicMode
-                  ? [["explore", "/p", "compass", "Explore"]]
-                  : [
-                      ["home", "/", "home", "Dashboard"],
-                      ["issues", "/issues", "issue", "Issues"],
-                      ["mrs", "/merge_requests", "mr", "Merge requests"],
-                      ["roadmap", "/roadmap", "roadmap", "Roadmap"],
-                      ["explore", "/explore", "compass", "Explore"],
-                    ]
-                ).map(([k, href, icon, label]) => (
+                <form class="msearch" action="/explore" method="get">
+                  <input type="search" name="q" placeholder="Search repositories…" aria-label="Search repositories" />
+                </form>
+                {NAV(signedIn).map(([k, href, icon, label]) => (
                   <a href={href} class={nav === k ? "sel" : ""}>
                     <Icon name={icon} /> {label}
                   </a>
                 ))}
+                {!signedIn ? (
+                  <>
+                    <hr />
+                    <a href="/login" data-signin>
+                      <Icon name="user" /> Sign in
+                    </a>
+                  </>
+                ) : null}
               </div>
             </details>
-            <a class="logo" href={publicMode ? "/p" : "/"}>
+            <a class="logo" href="/">
               {LOGO}
               <span>habeGit</span>
             </a>
-            {publicMode ? (
-              <nav class="topnav">
-                <a href="/p" class={nav === "explore" ? "on" : ""}>
-                  Explore
-                </a>
-              </nav>
-            ) : (
-              <nav class="topnav">
-                <a href="/" class={nav === "home" ? "on" : ""}>
-                  Dashboard
-                </a>
-                <a href="/issues" class={nav === "issues" ? "on" : ""}>
-                  Issues
-                </a>
-                <a href="/merge_requests" class={nav === "mrs" ? "on" : ""}>
-                  Merge requests
-                </a>
-                <a href="/roadmap" class={nav === "roadmap" ? "on" : ""}>
-                  Roadmap
-                </a>
-                <a href="/explore" class={nav === "explore" ? "on" : ""}>
-                  Explore
-                </a>
-              </nav>
-            )}
-            {!publicMode && (
-              <form class="search" action="/explore" method="get">
-                <input type="search" name="q" placeholder="Search repositories…" aria-label="Search repositories" />
-              </form>
-            )}
-            {!publicMode && user ? (
+            <nav class="topnav">
+              {NAV(signedIn)
+                .filter(([k]) => k !== "home" || signedIn)
+                .map(([k, href, , label]) => (
+                  <a href={href} class={nav === k ? "on" : ""}>
+                    {label}
+                  </a>
+                ))}
+            </nav>
+            <form class="search" action="/explore" method="get">
+              <input type="search" name="q" placeholder="Search repositories…" aria-label="Search repositories" />
+            </form>
+            {signedIn && user ? (
               <div class="row top-actions">
                 <details class="dropdown">
                   <summary class="btn ghost icon-btn" title="Create" aria-label="Create">
@@ -261,17 +257,21 @@ export function Layout({ title, user, nav, children, publicMode, head }: LayoutP
                   </div>
                 </details>
               </div>
-            ) : publicMode ? (
-              <a class="btn right" href="/">
-                Sign in
-              </a>
-            ) : null}
+            ) : (
+              <div class="row top-actions">
+                <a class="btn primary" href="/login" data-signin>
+                  Sign in
+                </a>
+              </div>
+            )}
           </div>
         </header>
         {children}
         <footer class="footer">
-          <span>habeGit — git hosting on Cloudflare</span>
-          <span class="right">Workers · Durable Objects · D1 · R2</span>
+          <span>habeGit — git hosting for coding agents, on Cloudflare</span>
+          <span class="right">
+            <a href="/AGENTS.md">AGENTS.md</a> · <a href="/explore">Explore</a>
+          </span>
         </footer>
         <div class="finder" id="finder">
           <div class="panel">

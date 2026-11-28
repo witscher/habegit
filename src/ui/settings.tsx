@@ -79,7 +79,7 @@ async function settingsPage(v: RV, section: string) {
                   <Icon name="globe" /> <strong>Public</strong>
                   <br />
                   <span class="small muted">
-                    Anyone can clone it anonymously and browse it at <code>/p/{repo.owner}/{repo.name}</code> — except private branches.
+                    Anyone can clone it anonymously and browse it at <code>/{repo.owner}/{repo.name}</code> without signing in — except private branches.
                   </span>
                 </span>
               </label>

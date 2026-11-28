@@ -4,7 +4,6 @@ import type { AppEnv } from "../lib/ctx";
 import { principal, checkCsrf } from "../lib/ctx";
 import { HttpError } from "../lib/services";
 import { AuthError } from "../lib/auth";
-import { getRepo } from "../lib/db";
 import { Layout } from "./components";
 import { registerCodeRoutes } from "./code";
 import { registerIssueRoutes } from "./issues";
@@ -15,6 +14,14 @@ import { registerDeviceRoutes } from "./device";
 
 export const ui = new Hono<AppEnv>();
 
+/** Only same-site paths are allowed as a post-login target. */
+export function safeNext(v: string | undefined | null): string {
+  if (!v || !v.startsWith("/") || v.startsWith("//") || v.startsWith("/\\")) return "/";
+  return v;
+}
+
+const isLoginPath = (path: string) => path === "/login" || path.startsWith("/login/");
+
 ui.onError(async (err, c) => {
   const status = err instanceof HttpError || err instanceof AuthError ? err.status : 500;
   if (status === 500) console.error("ui error", err);
@@ -22,18 +29,31 @@ ui.onError(async (err, c) => {
   try {
     user = (await principal(c)).user;
   } catch {}
-  const publicMode = c.req.path.startsWith("/p/") || c.req.path === "/p";
+  const here = c.req.path + (new URL(c.req.url).search || "");
+  // signed-out visitor opening a page that needs an account → sign in, then come back
+  if (status === 401 && !user && c.req.method === "GET" && !isLoginPath(c.req.path)) {
+    return c.redirect(`/login?next=${encodeURIComponent(here)}`);
+  }
+  const title = status === 404 ? "404 — not found" : status === 401 ? "Sign in required" : status === 403 ? "Access denied" : "Something went wrong";
   return c.html(
-    <Layout title={status === 404 ? "Not found" : "Error"} user={publicMode ? null : user} publicMode={publicMode}>
+    <Layout title={status === 404 ? "Not found" : "Error"} user={user}>
       <main class="wrap-narrow">
         <div class="hero">
-          <h1>{status === 404 ? "404 — not found" : status === 401 ? "Sign in required" : status === 403 ? "Access denied" : "Something went wrong"}</h1>
+          <h1>{title}</h1>
           <p class="muted">{status === 500 ? "An unexpected error occurred." : err.message}</p>
-          <p>
-            <a class="btn" href={publicMode ? "/p" : "/"}>
+          {!user && (status === 404 || status === 401) && !isLoginPath(c.req.path) ? (
+            <p class="muted small">Private repositories are only visible after signing in.</p>
+          ) : null}
+          <div class="row" style="justify-content:center">
+            {!user && !isLoginPath(c.req.path) ? (
+              <a class="btn primary" href={`/login?next=${encodeURIComponent(c.req.method === "GET" ? here : "/")}`}>
+                Sign in
+              </a>
+            ) : null}
+            <a class="btn" href="/">
               Go home
             </a>
-          </p>
+          </div>
         </div>
       </main>
     </Layout>,
@@ -41,40 +61,30 @@ ui.onError(async (err, c) => {
   );
 });
 
-// public read-only area: redirect signed-in users to the full UI
-ui.use("/p/*", async (c, next) => {
+// Old read-only URLs (/p/...) now live at the normal paths, which work for everyone.
+ui.get("/p", (c) => c.redirect("/explore", 301));
+ui.get("/p/*", (c) => c.redirect((c.req.path.slice(2) || "/") + (new URL(c.req.url).search || ""), 301));
+
+// Everyone can read: anonymous visitors see public repositories, and every page or action that needs an
+// account answers 401 (GET → redirect to /login). Signed-in browsers carry the Cloudflare Access cookie,
+// which is verified on every path; only /login itself is protected by Access.
+ui.use("*", async (c, next) => {
   const p = await principal(c);
-  if (p.user && (p.via === "access" || p.via === "dev") && !c.req.query("public")) {
-    const target = c.req.path.replace(/^\/p/, "") || "/";
-    return c.redirect(target + (new URL(c.req.url).search || ""));
-  }
-  if (c.req.method !== "GET" && c.req.method !== "HEAD") throw new HttpError(405, "read-only");
+  if (p.user) checkCsrf(c, p);
   await next();
 });
 
-// everything else requires a signed-in user (normally enforced by Cloudflare Access)
-ui.use("*", async (c, next) => {
-  if (c.req.path === "/p" || c.req.path.startsWith("/p/")) return next();
+// Cloudflare Access protects /login and /login/*: reaching this handler means the browser just signed in.
+ui.get("/login", async (c) => {
   const p = await principal(c);
-  if (!p.user) {
-    // anonymous visitor on a public repository URL → public view
-    const m = /^\/([^/]+)\/([^/]+)(\/.*)?$/.exec(c.req.path);
-    if (m && c.req.method === "GET") {
-      const repo = await getRepo(c.env, m[1], m[2]);
-      if (repo?.visibility === "public") return c.redirect(`/p${c.req.path}`);
-    }
-    throw new HttpError(401, "Please sign in through Cloudflare Access. Public repositories are available at /p.");
-  }
-  checkCsrf(c, p);
-  await next();
+  const next = safeNext(c.req.query("next"));
+  if (p.user && (p.via === "access" || p.via === "dev")) return c.redirect(next);
+  throw new HttpError(401, "Signing in goes through Cloudflare Access, which is not configured for /login on this host.");
 });
 
 registerDeviceRoutes(ui);
 registerSettingsRoutes(ui);
 registerHomeRoutes(ui);
-registerCodeRoutes(ui, "/p", true);
-registerIssueRoutes(ui, "/p", true);
-registerMrRoutes(ui, "/p", true);
 registerCodeRoutes(ui, "", false);
 registerIssueRoutes(ui, "", false);
 registerMrRoutes(ui, "", false);

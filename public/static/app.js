@@ -9,6 +9,10 @@
       if (!r.ok) throw new Error(j.error || r.statusText);
       return j;
     });
+  // "Sign in" returns to the page it was clicked on
+  document.querySelectorAll("a[data-signin]").forEach((a) => {
+    if (location.pathname !== "/login") a.href = "/login?next=" + encodeURIComponent(location.pathname + location.search);
+  });
   const apiBase = (base) => "/api/v1/repos" + base.replace(/^\/p\//, "/");
   const timeAgo = (t) => {
     const s = Math.floor(Date.now() / 1000) - t;

@@ -197,7 +197,8 @@ export async function resolvePrincipal(env: Env, req: Request): Promise<Principa
       }
     }
   }
-  if (env.DEV_USER_EMAIL && !req.headers.get("x-habegit-dev-anon")) {
+  // local dev: everyone is DEV_USER_EMAIL, unless the request asks to be anonymous (header or cookie)
+  if (env.DEV_USER_EMAIL && !req.headers.get("x-habegit-dev-anon") && getCookie(req, "habegit_dev_anon") !== "1") {
     return { user: await ensureUser(env, env.DEV_USER_EMAIL), via: "dev" };
   }
   return { user: null, via: "anon" };

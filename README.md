@@ -3,8 +3,8 @@
 A GitHub/GitLab-style git forge that runs entirely on Cloudflare — live at **https://habegit.davebuilds.net**.
 
 - **Git over HTTPS** (smart HTTP protocol v2 and v0/v1): clone, fetch, push, shallow/deepen/unshallow, partial clone (`--filter=blob:none`), tags, atomic pushes, push options.
-- **Web UI behind Cloudflare Access** — code browser with syntax highlighting, README rendering, blame-free history, commit/compare diffs, branches/tags, code search, file finder (`t`), tar.gz archives, in-browser editing/uploading.
-- **Personal access tokens** (long-lived, optional expiry, read/write/admin scope, optional per-repo restriction) for git, the REST API and MCP — those endpoints are *not* behind Access.
+- **Public web UI, sign-in via Cloudflare Access** — anyone can browse public repositories; signing in (only `/login` is behind Access) unlocks private repositories and all write actions. Code browser with syntax highlighting, README rendering, blame-free history, commit/compare diffs, branches/tags, code search, file finder (`t`), tar.gz archives, in-browser editing/uploading.
+- **Personal access tokens** (long-lived, optional expiry, read/write/admin scope, optional per-repo restriction) for git, the REST API and MCP.
 - **Public and private repositories**; public repos can have **private branches** (glob patterns) that are invisible to non-collaborators everywhere: ref advertisement, fetch-by-SHA, web UI, API, merge requests.
 - **Issue tracker**: labels, milestones, assignees, priorities, start/due dates, estimates, Markdown with `#123`/`!12`/`@user` links, timelines, auto-close via `Fixes #N` / `Closes #N`.
 - **Kanban board** (backlog → todo → in progress → in review → done, drag & drop) and a **roadmap** (Gantt timeline of milestones and scheduled issues, per repo and across all repos).
@@ -17,9 +17,9 @@ A GitHub/GitLab-style git forge that runs entirely on Cloudflare — live at **h
 ## Architecture
 
 ```
-Browser ──Access──┐                         ┌─ D1 (users, repos, tokens, issues, MRs, webhooks, activity)
+Browser ──────────┐ (Access only on /login) ┌─ D1 (users, repos, tokens, issues, MRs, webhooks, activity)
 git / API / MCP ──┼─> Worker (Hono) ────────┼─ Durable Object per repository (SQLite):
-anonymous /p/* ───┘     │                   │    git objects (zlib), commit index, refs, HEAD
+anonymous ────────┘     │                   │    git objects (zlib), commit index, refs, HEAD
                         │                   ├─ R2: objects > 4 MB
                         └─ Queue habegit-events → webhooks, MR sync, issue auto-close, mirror push, imports
 ```
@@ -34,10 +34,9 @@ anonymous /p/* ───┘     │                   │    git objects (zlib),
 
 | Access application | Destinations | Policy |
 | --- | --- | --- |
-| `habegit` | `habegit.davebuilds.net` | `David_at_heidt.biz allow`, `claude-mbpro access` (service token acts as the first admin) |
-| `habeGit public endpoints` | `/git`, `/api`, `/mcp`, `/p` (+ `/*`), `/static/*`, `/healthz`, `/AGENTS.md`, `/agents.md`, `/llms.txt`, `/.well-known`, `/register`, `/token`, `/authorize` | `bypass for everyone` — the Worker authenticates these itself |
+| `habeGit` | `habegit.davebuilds.net/login`, `habegit.davebuilds.net/login/*` | `David_at_heidt.biz allow`, `claude-mbpro access` (service token acts as the first admin) |
 
-The Worker additionally validates the Access JWT for every UI request (`ACCESS_AUD` = the `habegit` app's AUD). To add people: extend the Access policy; users are created on first sign-in, admins can promote them under `/admin`, repo owners add them as collaborators.
+Everything else is public; the Worker decides per request. Signing in at `/login?next=…` sets the Access cookie (`CF_Authorization`) for the whole host; the Worker verifies that JWT on every request (`ACCESS_AUD` = the app's AUD), so signed-in browsers see private repositories and can write, while visitors only see public content. Pages that need an account redirect to `/login`. The device approval page lives at `/login/device`, so it is always behind Access. To add people: extend the Access policy; users are created on first sign-in, admins can promote them under `/admin`, repo owners add them as collaborators.
 
 ## Connecting a coding agent
 
@@ -66,7 +65,7 @@ Private branches in a public repository are only visible when git sends your tok
 git config --global http.https://habegit.davebuilds.net/.extraHeader "X-Habegit-Token: hbg_…"
 ```
 
-Public repositories: anonymous `git clone https://habegit.davebuilds.net/git/<owner>/<repo>.git`, read-only web view at `https://habegit.davebuilds.net/p/<owner>/<repo>`.
+Public repositories: anonymous `git clone https://habegit.davebuilds.net/git/<owner>/<repo>.git`, web view at `https://habegit.davebuilds.net/<owner>/<repo>` without signing in (old `/p/…` links redirect).
 
 ## Development & deployment
 

@@ -132,8 +132,107 @@ async function requireUser(c: C): Promise<User> {
   return p.user;
 }
 
+/** The one line a user gives their coding agent. */
+export function AgentPrompt({ url, compact }: { url: string; compact?: boolean }) {
+  const line = `Set up habeGit from ${url}/AGENTS.md`;
+  return (
+    <div class={`agent-prompt ${compact ? "compact" : ""}`}>
+      <code>{line}</code>
+      <button class="btn sm" type="button" data-copy={line} title="Copy" aria-label="Copy">
+        <Icon name="copy" />
+      </button>
+    </div>
+  );
+}
+
+const FEATURES: [string, string, string][] = [
+  ["terminal", "Agent sign-in", "Your agent shows a short code, you approve it in the browser, the agent gets its own revocable token. No copying secrets around."],
+  ["branch", "Plain git over HTTPS", "Clone, push and push-to-create with any git client. Open merge requests straight from git push options."],
+  ["code", "MCP server and REST API", "31 MCP tools and a REST API for repositories, files, issues, merge requests and the roadmap."],
+  ["board", "Issues, board and roadmap", "Agents pick up work from issues, move cards on the board and close issues with Fixes #n."],
+  ["mr", "Merge requests", "Review diffs with inline comments, merge, squash or fast-forward — from the UI or from the agent."],
+  ["eyeOff", "Private branches", "Public repositories can hide work-in-progress branches from everyone without access."],
+];
+
+async function landing(c: C) {
+  const base = c.env.PUBLIC_URL.replace(/\/+$/, "");
+  const repos = (await listReposForUser(c.env, null, {})).slice(0, 8);
+  return c.html(
+    <Layout title="Git hosting for coding agents" user={null} nav="home">
+      <main class="landing">
+        <section class="land-hero">
+          <span class="badge">Git hosting built for coding agents</span>
+          <h1>Point your agent here. It sets everything up.</h1>
+          <p class="lead muted">
+            habeGit is a git forge for Claude Code, Codex and other coding agents: repositories, issues, merge requests and a roadmap — running entirely on Cloudflare.
+          </p>
+          <div class="land-prompt">
+            <div class="small muted">Tell your coding agent:</div>
+            <AgentPrompt url={base} />
+          </div>
+          <div class="row land-actions" style="justify-content:center">
+            <a class="btn primary" href="/AGENTS.md">
+              <Icon name="file" /> Read AGENTS.md
+            </a>
+            <a class="btn" href="/explore">
+              <Icon name="compass" /> Explore repositories
+            </a>
+            <a class="btn" href="/login" data-signin>
+              <Icon name="user" /> Sign in
+            </a>
+          </div>
+        </section>
+
+        <section class="land-steps">
+          <div class="step">
+            <span class="step-n">1</span>
+            <h3>Your agent reads the guide</h3>
+            <p class="muted">
+              <a href="/AGENTS.md">/AGENTS.md</a> is a plain Markdown setup guide: how to sign in, configure git, install the Claude Code plugin and create repositories.
+            </p>
+          </div>
+          <div class="step">
+            <span class="step-n">2</span>
+            <h3>You approve once</h3>
+            <p class="muted">The agent opens a link with a short code. You sign in, check the code and click Authorize. That is the only manual step.</p>
+          </div>
+          <div class="step">
+            <span class="step-n">3</span>
+            <h3>Your agent gets to work</h3>
+            <p class="muted">It creates repositories, pushes code, opens merge requests and keeps issues up to date — through git, the REST API or MCP.</p>
+          </div>
+        </section>
+
+        <section class="land-features">
+          {FEATURES.map(([icon, title, text]) => (
+            <div class="feature">
+              <Icon name={icon} />
+              <div>
+                <strong>{title}</strong>
+                <p class="muted small">{text}</p>
+              </div>
+            </div>
+          ))}
+        </section>
+
+        <section class="land-repos">
+          <div class="row mb8">
+            <h2 style="margin:0">Public repositories</h2>
+            <a class="right small" href="/explore">
+              View all
+            </a>
+          </div>
+          <div class="box list">{repos.length ? repos.map((r) => <RepoItem r={r} />) : <EmptyState icon="book" title="No public repositories yet" />}</div>
+        </section>
+      </main>
+    </Layout>,
+  );
+}
+
 async function dashboard(c: C) {
-  const user = await requireUser(c);
+  const p = await principal(c);
+  if (!p.user) return landing(c);
+  const user = p.user;
   const repos = await listReposForUser(c.env, user, {});
   const memberRepos = user.is_admin ? repos : repos.filter((r) => r.owner_id === user.id || r.visibility === "private");
   const ids = memberRepos.map((r) => r.id);
@@ -159,7 +258,11 @@ async function dashboard(c: C) {
         {!repos.length ? (
           <div class="hero">
             <h1>Welcome to habeGit, {user.username}</h1>
-            <p class="muted">Git hosting, issues and roadmaps — running entirely on Cloudflare.</p>
+            <p class="muted">Let your coding agent set things up — tell it:</p>
+            <div class="land-prompt">
+              <AgentPrompt url={c.env.PUBLIC_URL.replace(/\/+$/, "")} />
+            </div>
+            <p class="muted small">Or do it yourself:</p>
             <div class="row" style="justify-content:center">
               <a class="btn primary" href="/new">
                 <Icon name="plus" /> Create a repository
@@ -191,6 +294,17 @@ async function dashboard(c: C) {
                     </a>
                   </div>
                 ))}
+              </div>
+              <div class="box mt16 agent-box">
+                <div class="box-head">
+                  <Icon name="terminal" /> <strong>Connect a coding agent</strong>
+                </div>
+                <div class="box-body">
+                  <AgentPrompt url={c.env.PUBLIC_URL.replace(/\/+$/, "")} compact />
+                  <p class="small muted mt8" style="margin-bottom:0">
+                    The agent follows <a href="/AGENTS.md">AGENTS.md</a> and asks you to approve a code. <a href="/settings/claude">More setup options</a>
+                  </p>
+                </div>
               </div>
             </aside>
             <div>
@@ -566,7 +680,5 @@ export function registerHomeRoutes(app: Hono<AppEnv>) {
   app.get("/issues", (c) => globalIssues(c));
   app.get("/merge_requests", (c) => globalMrs(c));
   app.get("/roadmap", (c) => globalRoadmap(c));
-  app.get("/p", (c) => exploreLike(c, true));
-  app.get("/p/:owner", (c) => profile(c, true));
   app.get("/:owner", (c) => profile(c, false));
 }

@@ -17,6 +17,14 @@ app.get("/healthz", (c) => c.text("ok"));
 for (const path of ["/AGENTS.md", "/agents.md", "/llms.txt"]) {
   app.get(path, (c) => c.body(agentsMd(c.env), 200, { "content-type": "text/markdown; charset=utf-8", "cache-control": "public, max-age=300", "access-control-allow-origin": "*" }));
 }
+// agents that ask for Markdown on the start page get the setup guide instead of HTML
+app.get("/", async (c, next) => {
+  const accept = c.req.header("accept") ?? "";
+  if (/text\/(markdown|plain)/.test(accept) && !accept.includes("text/html")) {
+    return c.body(agentsMd(c.env), 200, { "content-type": "text/markdown; charset=utf-8", vary: "accept" });
+  }
+  await next();
+});
 // habeGit authenticates API/MCP clients with personal access tokens, not OAuth
 const NO_OAUTH = { error: "unsupported_grant_type", error_description: "habegit does not support OAuth. Authenticate with a habeGit personal access token (Authorization: Bearer hbg_… or X-Habegit-Token: hbg_…), e.g. set HABEGIT_TOKEN for the Claude Code plugin." };
 app.all("/.well-known/*", (c) => c.json(NO_OAUTH, 404));
