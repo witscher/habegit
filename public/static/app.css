@@ -157,3 +157,9 @@ table.simple{width:100%;border-collapse:collapse}table.simple th,table.simple td
 .tree-icon{width:16px;height:16px}
 svg.i{width:16px;height:16px;vertical-align:-3px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 @media (max-width:900px){.layout-2,.layout-issue,.dash,.settings{grid-template-columns:1fr}.top .inner{padding:0 12px;gap:8px}.topnav{display:none}.wrap-page{padding:16px 12px}.repo-head .inner{padding:12px 12px 0}.files td.msg{display:none}.markdown-body{padding:16px}.board{grid-template-columns:repeat(5,85vw)}.clone-panel{width:92vw}.search{display:none}}
+/* device authorization */
+.device .device-card{max-width:560px;margin:32px auto}
+.device-who{font-size:15px;line-height:1.5}
+.device-code{font-size:34px;letter-spacing:6px;text-align:center;font-weight:700;padding:14px;margin:12px 0 4px;background:var(--bg2);border:1px dashed var(--border);border-radius:var(--radius);user-select:all}
+.code-input{font-size:18px;letter-spacing:3px;text-transform:uppercase;width:200px}
+.center{text-align:center}

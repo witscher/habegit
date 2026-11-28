@@ -115,9 +115,9 @@ function ActivityItem({ a }: { a: ActivityRow }) {
   }
   return (
     <div class="item">
-      <Avatar name={a.actor ?? "githab"} size="sm" />
+      <Avatar name={a.actor ?? "habegit"} size="sm" />
       <div class="grow">
-        <strong>{a.actor ?? "githab"}</strong> {text}
+        <strong>{a.actor ?? "habegit"}</strong> {text}
       </div>
       <span class="small muted nowrap">
         <Time ts={a.created_at} />
@@ -158,7 +158,7 @@ async function dashboard(c: C) {
         <Flash msg={flashFrom(c)} />
         {!repos.length ? (
           <div class="hero">
-            <h1>Welcome to githab, {user.username}</h1>
+            <h1>Welcome to habeGit, {user.username}</h1>
             <p class="muted">Git hosting, issues and roadmaps — running entirely on Cloudflare.</p>
             <div class="row" style="justify-content:center">
               <a class="btn primary" href="/new">

@@ -1,10 +1,10 @@
 ---
 name: open-mr
-description: Push the current branch to githab and open (or update) a merge request with a well-written description.
+description: Push the current branch to habeGit and open (or update) a merge request with a well-written description.
 argument-hint: "[target-branch]"
 ---
 
-Open a githab merge request for the current branch (target: `$ARGUMENTS`, default: the repository's default branch).
+Open a habeGit merge request for the current branch (target: `$ARGUMENTS`, default: the repository's default branch).
 
 1. Check `git status` — commit or ask about uncommitted changes. Refuse if the current branch *is* the target branch; suggest creating a feature branch.
 2. `git fetch origin` and look at `git log --oneline origin/<target>..HEAD` and the diff stat to understand the change.

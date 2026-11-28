@@ -7,7 +7,7 @@ import { buildGitCtx, repoStub, createRepo, validRepoName } from "../lib/service
 export const git = new Hono<{ Bindings: Env }>();
 
 function unauthorized(msg = "Authentication required") {
-  return new Response(msg + "\n", { status: 401, headers: { "www-authenticate": 'Basic realm="githab"', "content-type": "text/plain" } });
+  return new Response(msg + "\n", { status: 401, headers: { "www-authenticate": 'Basic realm="habegit"', "content-type": "text/plain" } });
 }
 
 git.all("/:owner/:repo/*", async (c) => {
@@ -42,7 +42,7 @@ git.all("/:owner/:repo/*", async (c) => {
   const headers = new Headers(c.req.raw.headers);
   headers.delete("authorization");
   headers.delete("cookie");
-  headers.set("x-githab-ctx", JSON.stringify(ctx));
+  headers.set("x-habegit-ctx", JSON.stringify(ctx));
   const fwd = new Request(`https://repo.internal${rest}${url.search}`, { method: c.req.method, headers, body: c.req.raw.body });
   return repoStub(c.env, repo).fetch(fwd);
 });

@@ -6,14 +6,19 @@ import { api } from "./api";
 import { mcp } from "./mcp";
 import { ui } from "./ui";
 import { processEvent } from "./lib/events";
+import { agentsMd } from "./agents-md";
 
 export { RepoStore } from "./git/store";
 
 const app = new Hono<AppEnv>();
 
 app.get("/healthz", (c) => c.text("ok"));
-// githab authenticates API/MCP clients with personal access tokens, not OAuth
-const NO_OAUTH = { error: "unsupported_grant_type", error_description: "githab does not support OAuth. Authenticate with a githab personal access token (Authorization: Bearer ghb_… or X-Githab-Token: ghb_…), e.g. set GITHAB_TOKEN for the Claude Code plugin." };
+// public setup guide for coding agents
+for (const path of ["/AGENTS.md", "/agents.md", "/llms.txt"]) {
+  app.get(path, (c) => c.body(agentsMd(c.env), 200, { "content-type": "text/markdown; charset=utf-8", "cache-control": "public, max-age=300", "access-control-allow-origin": "*" }));
+}
+// habeGit authenticates API/MCP clients with personal access tokens, not OAuth
+const NO_OAUTH = { error: "unsupported_grant_type", error_description: "habegit does not support OAuth. Authenticate with a habeGit personal access token (Authorization: Bearer hbg_… or X-Habegit-Token: hbg_…), e.g. set HABEGIT_TOKEN for the Claude Code plugin." };
 app.all("/.well-known/*", (c) => c.json(NO_OAUTH, 404));
 app.all("/register", (c) => c.json(NO_OAUTH, 400));
 app.all("/token", (c) => c.json(NO_OAUTH, 400));

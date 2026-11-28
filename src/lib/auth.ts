@@ -124,11 +124,11 @@ async function serviceUser(env: Env): Promise<User | null> {
 }
 
 export const RESERVED = new Set([
-  "api", "git", "mcp", "register", "token", "authorize", "healthz", "p", "static", "new", "import", "settings", "admin", "explore", "roadmap", "login", "logout", "issues", "merge_requests", "search", "help", "favicon.ico", "robots.txt", "cdn-cgi", "assets", "user", "users", "dashboard",
+  "api", "git", "mcp", "agents.md", "llms.txt", "device", "register", "token", "authorize", "healthz", "p", "static", "new", "import", "settings", "admin", "explore", "roadmap", "login", "logout", "issues", "merge_requests", "search", "help", "favicon.ico", "robots.txt", "cdn-cgi", "assets", "user", "users", "dashboard",
 ]);
 
 // ------------------------------------------------------------------ tokens
-export const TOKEN_PREFIX = "ghb_";
+export const TOKEN_PREFIX = "hbg_";
 
 export function extractTokens(req: Request): string[] {
   const out: string[] = [];
@@ -145,9 +145,9 @@ export function extractTokens(req: Request): string[] {
         else if (user.startsWith(TOKEN_PREFIX)) out.push(user);
       } catch {}
     }
-    for (const m of h.matchAll(/ghb_[A-Za-z0-9]{20,}/g)) out.push(m[0]);
+    for (const m of h.matchAll(/hbg_[A-Za-z0-9]{20,}/g)) out.push(m[0]);
   }
-  const x = req.headers.get("x-githab-token");
+  const x = req.headers.get("x-habegit-token");
   if (x && x.startsWith(TOKEN_PREFIX)) out.push(x.trim());
   return [...new Set(out)];
 }
@@ -197,7 +197,7 @@ export async function resolvePrincipal(env: Env, req: Request): Promise<Principa
       }
     }
   }
-  if (env.DEV_USER_EMAIL && !req.headers.get("x-githab-dev-anon")) {
+  if (env.DEV_USER_EMAIL && !req.headers.get("x-habegit-dev-anon")) {
     return { user: await ensureUser(env, env.DEV_USER_EMAIL), via: "dev" };
   }
   return { user: null, via: "anon" };

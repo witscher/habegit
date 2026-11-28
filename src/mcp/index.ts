@@ -56,7 +56,7 @@ function diffText(d: DiffJson | null | undefined, max = 60000): string {
 }
 
 const TOOLS: Tool[] = [
-  { name: "whoami", description: "Return the authenticated githab user.", props: {}, readOnly: true, run: () => ({ method: "GET", path: "/user" }) },
+  { name: "whoami", description: "Return the authenticated habeGit user.", props: {}, readOnly: true, run: () => ({ method: "GET", path: "/user" }) },
   {
     name: "list_repositories",
     description: "List repositories visible to you (optionally filtered by a search query or owner).",
@@ -279,7 +279,7 @@ const TOOLS: Tool[] = [
   },
 ];
 
-const INSTRUCTIONS = `githab is a self-hosted git forge (git over HTTPS, issues, board, roadmap, merge requests).
+const INSTRUCTIONS = `habeGit is a self-hosted git forge (git over HTTPS, issues, board, roadmap, merge requests).
 Repositories are addressed as "owner/name". Clone URL: <server>/git/<owner>/<name>.git (token as password).
 Workflow: create a branch, commit (git push or commit_files), then create_merge_request. 'Closes #N' in an MR body or 'Fixes #N' in a commit on the default branch closes issues.
 'git push -o mr.create [-o mr.target=main] [-o mr.title=...]' opens a merge request from the command line.
@@ -297,10 +297,10 @@ mcp.post("/", async (c) => {
   try {
     p = await principal(c);
   } catch (e) {
-    if (e instanceof AuthError) return c.json(rpcError(null, -32001, e.message), 401, { "www-authenticate": 'Bearer realm="githab"' });
+    if (e instanceof AuthError) return c.json(rpcError(null, -32001, e.message), 401, { "www-authenticate": 'Bearer realm="habegit"' });
     throw e;
   }
-  if (!p.user) return c.json(rpcError(null, -32001, "Authentication required: send 'Authorization: Bearer <githab token>'"), 401, { "www-authenticate": 'Bearer realm="githab"' });
+  if (!p.user) return c.json(rpcError(null, -32001, "Authentication required: send 'Authorization: Bearer <habeGit token>'"), 401, { "www-authenticate": 'Bearer realm="habegit"' });
   let msg: unknown;
   try {
     msg = await c.req.json();
@@ -321,7 +321,7 @@ mcp.post("/", async (c) => {
           result: {
             protocolVersion: PROTOCOLS.includes(requested) ? requested : PROTOCOLS[1],
             capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: "githab", title: "githab", version: "1.0.0" },
+            serverInfo: { name: "habegit", title: "habeGit", version: "1.0.0" },
             instructions: INSTRUCTIONS.replace("<server>", c.env.PUBLIC_URL),
           },
         };
@@ -347,7 +347,7 @@ mcp.post("/", async (c) => {
         const args = (params.arguments ?? {}) as Json;
         try {
           const spec = tool.run(args);
-          const headers: Record<string, string> = { "content-type": "application/json", "x-githab-csrf": "1" };
+          const headers: Record<string, string> = { "content-type": "application/json", "x-habegit-csrf": "1" };
           const auth = c.req.header("authorization");
           if (auth) headers.authorization = auth;
           const cookie = c.req.header("cookie");

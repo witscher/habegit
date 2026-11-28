@@ -8,7 +8,7 @@ export interface Env {
   ASSETS: Fetcher;
   ACCESS_TEAM_DOMAIN: string; // e.g. https://team.cloudflareaccess.com
   ACCESS_AUD: string; // comma separated list of allowed audience tags
-  PUBLIC_URL: string; // https://githab.davebuilds.net
+  PUBLIC_URL: string; // https://habegit.davebuilds.net
   ENCRYPTION_KEY?: string; // base64 32 bytes, for stored remote credentials + webhook secrets
   DEV_USER_EMAIL?: string; // local development only
 }

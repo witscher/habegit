@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# habegit CLI entry point (see scripts/habegit.cjs)
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec node "$DIR/../scripts/habegit.cjs" "$@"

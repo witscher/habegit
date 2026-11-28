@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# End-to-end git protocol test against a githab instance.
-#   GITHAB_URL=https://githab.davebuilds.net GITHAB_TOKEN=ghb_… OWNER=david scripts/e2e.sh
+# End-to-end git protocol test against a habegit instance.
+#   HABEGIT_URL=https://habegit.davebuilds.net HABEGIT_TOKEN=hbg_… OWNER=david scripts/e2e.sh
 # Creates (via push-to-create) and deletes a temporary repository.
 set -euo pipefail
-URL="${GITHAB_URL:-http://localhost:8787}"; URL="${URL%/}"
-: "${GITHAB_TOKEN:?set GITHAB_TOKEN}"; : "${OWNER:?set OWNER (your username)}"
+URL="${HABEGIT_URL:-http://localhost:8787}"; URL="${URL%/}"
+: "${HABEGIT_TOKEN:?set HABEGIT_TOKEN}"; : "${OWNER:?set OWNER (your username)}"
 NAME="e2e-$(date +%s)"
 HOSTPART="${URL#*://}"; SCHEME="${URL%%://*}"
-REMOTE="$SCHEME://x:$GITHAB_TOKEN@$HOSTPART/git/$OWNER/$NAME.git"
-API() { curl -fsS -H "Authorization: Bearer $GITHAB_TOKEN" -H 'content-type: application/json' "$@"; }
+REMOTE="$SCHEME://x:$HABEGIT_TOKEN@$HOSTPART/git/$OWNER/$NAME.git"
+API() { curl -fsS -H "Authorization: Bearer $HABEGIT_TOKEN" -H 'content-type: application/json' "$@"; }
 W="$(mktemp -d)"; trap 'rm -rf "$W"; API -X DELETE "$URL/api/v1/repos/$OWNER/$NAME" >/dev/null 2>&1 || true' EXIT
 ok() { printf '  ✔ %s\n' "$1"; }
 check() { if eval "$1" >/dev/null 2>&1; then ok "$2"; else printf '  ✘ %s\n' "$2"; exit 1; fi; }
@@ -39,7 +39,7 @@ echo "== private branches"
 API -X PATCH "$URL/api/v1/repos/$OWNER/$NAME" -d '{"visibility":"public","private_branches":["secret/*"]}' >/dev/null
 git switch -q -c secret/x && echo s > s.txt && git add . && git commit -qm secret && git push -q "$REMOTE" HEAD
 ANON="$SCHEME://$HOSTPART/git/$OWNER/$NAME.git"
-REFS_ANON="$(git ls-remote "$ANON")"; REFS_TOK="$(git -c http.extraHeader="X-Githab-Token: $GITHAB_TOKEN" ls-remote "$ANON")"
+REFS_ANON="$(git ls-remote "$ANON")"; REFS_TOK="$(git -c http.extraHeader="X-Habegit-Token: $HABEGIT_TOKEN" ls-remote "$ANON")"
 check '[[ "$REFS_ANON" != *secret/x* ]]' "private branch hidden from anonymous ls-remote"
 git init -q ../anon
 check '! git -C ../anon fetch -q "$ANON" "$(git rev-parse HEAD)"' "private commit not fetchable anonymously"

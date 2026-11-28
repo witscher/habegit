@@ -1,0 +1,10 @@
+{
+  "name": "habegit",
+  "version": "2.0.0",
+  "description": "Use habeGit (self-hosted git forge on Cloudflare) from Claude Code, locally and in cloud sessions: browser sign-in, git over HTTPS, auto-clone on session start, MCP tools for repositories, issues, board, roadmap and merge requests, and a habegit CLI.",
+  "author": { "name": "witscher" },
+  "homepage": "https://habegit.davebuilds.net/AGENTS.md",
+  "repository": "https://github.com/witscher/habegit-claude",
+  "license": "MIT",
+  "keywords": ["git", "habegit", "issues", "merge-requests", "roadmap"]
+}

@@ -6,7 +6,7 @@ import { readPack, writePackStream } from "./pack";
 import { enc, concat, isOid, ZERO_OID, matchesAny, type ObjType } from "./util";
 import { parseTag } from "./objects";
 
-const AGENT = "agent=githab/1.0";
+const AGENT = "agent=habegit/1.0";
 
 function gitResponse(body: BodyInit, type: string, status = 200): Response {
   return new Response(body, {
@@ -361,7 +361,7 @@ async function fetchV2(store: RepoStore, ctx: GitCtx, args: string[]): Promise<R
     head.push(DELIM);
   }
   head.push(pkt("packfile\n"));
-  if (!f.noProgress) head.push(...progressMsg(`githab: enumerating objects: ${enumRes.objects.length}, done.\n`));
+  if (!f.noProgress) head.push(...progressMsg(`habegit: enumerating objects: ${enumRes.objects.length}, done.\n`));
   return gitResponse(packResponseStream(store, enumRes.objects, head, true), "application/x-git-upload-pack-result");
 }
 
@@ -387,7 +387,7 @@ function packResponseStream(store: RepoStore, objects: { oid: string; type: ObjT
         else controller.enqueue(value);
       } catch (e) {
         console.error("pack stream error", e);
-        if (useSideband) controller.enqueue(concat(sideband(3, enc.encode("githab: " + (e as Error).message + "\n"))));
+        if (useSideband) controller.enqueue(concat(sideband(3, enc.encode("habegit: " + (e as Error).message + "\n"))));
         controller.close();
       }
     },
@@ -482,7 +482,7 @@ async function uploadPackV0(store: RepoStore, ctx: GitCtx, reader: StreamReader)
   }
   if (!sendPack) return gitResponse(concat(out), "application/x-git-upload-pack-result");
   if (!res) res = await enumOpts(common);
-  if (sb && !f.noProgress) out.push(...progressMsg(`githab: enumerating objects: ${res.objects.length}, done.\n`));
+  if (sb && !f.noProgress) out.push(...progressMsg(`habegit: enumerating objects: ${res.objects.length}, done.\n`));
   return gitResponse(packResponseStream(store, res.objects, out, sb), "application/x-git-upload-pack-result");
 }
 
@@ -530,7 +530,7 @@ async function receivePack(store: RepoStore, ctx: GitCtx, reader: StreamReader):
     try {
       const r = await readPack(reader, store.packSink());
       unpacked = r.count;
-      progress(`githab: received ${r.count} objects\n`);
+      progress(`habegit: received ${r.count} objects\n`);
     } catch (e) {
       unpackError = (e as Error).message || "unpack failed";
       console.error("unpack error", e);

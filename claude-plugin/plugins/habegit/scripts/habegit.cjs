@@ -1,20 +1,94 @@
-// githab CLI — talks to the githab REST API. Zero dependencies (Node 18+).
+// habegit CLI — talks to the habegit REST API. Zero dependencies (Node 18+).
 "use strict";
 const { execSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const URL_ = (process.env.GITHAB_URL || "https://githab.davebuilds.net").replace(/\/+$/, "");
+const URL_ = (process.env.HABEGIT_URL || "https://habegit.davebuilds.net").replace(/\/+$/, "");
 const HOST = new URL(URL_).host;
+const CONF_DIR = path.join(os.homedir(), ".config/habegit");
+const TOKEN_FILE = path.join(CONF_DIR, "token");
+const GIT_INCLUDE = path.join(CONF_DIR, "gitconfig");
+const PENDING_FILE = path.join(CONF_DIR, "pending.json");
 function token() {
-  if (process.env.GITHAB_TOKEN) return process.env.GITHAB_TOKEN;
-  if (process.env.GITHAB_PAT) return process.env.GITHAB_PAT;
+  if (process.env.HABEGIT_TOKEN) return process.env.HABEGIT_TOKEN;
+  if (process.env.HABEGIT_PAT) return process.env.HABEGIT_PAT;
   try {
-    return fs.readFileSync(path.join(os.homedir(), ".config/githab/token"), "utf8").trim();
+    return fs.readFileSync(TOKEN_FILE, "utf8").trim();
   } catch {
     return "";
   }
+}
+
+// ------------------------------------------------------------------ device login
+function writePrivate(file, content) {
+  fs.mkdirSync(CONF_DIR, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, content, { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+}
+
+/** Store the token and point git at it via an include file (token sent proactively → private branches visible). */
+function installToken(tok) {
+  writePrivate(TOKEN_FILE, tok + "\n");
+  writePrivate(GIT_INCLUDE, `[http "${URL_}/"]\n\textraHeader = X-Habegit-Token: ${tok}\n`);
+  const includes = sh("git config --global --get-all include.path").split("\n");
+  if (!includes.includes(GIT_INCLUDE)) execSync(`git config --global --add include.path "${GIT_INCLUDE}"`);
+}
+
+function openBrowser(link) {
+  if (process.env.CLAUDE_CODE_REMOTE === "true" || process.env.SSH_CONNECTION) return false;
+  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? 'cmd /c start ""' : "xdg-open";
+  try {
+    execSync(`${cmd} "${link}"`, { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function postForm(p, body) {
+  const r = await fetch(URL_ + "/api/v1" + p, { method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify(body) });
+  let data = {};
+  try {
+    data = await r.json();
+  } catch {}
+  return { status: r.status, data };
+}
+
+async function loginStart(opt) {
+  const { status, data } = await postForm("/auth/device", { client_name: opt.client || process.env.HABEGIT_CLIENT || "Claude Code", hostname: os.hostname().split(".")[0], scope: opt.scope || "write" });
+  if (status !== 200) throw new Error(`could not start sign-in (${status}): ${data.error_description || data.error || "unknown error"}`);
+  writePrivate(PENDING_FILE, JSON.stringify({ device_code: data.device_code, interval: data.interval, expires_at: Date.now() + data.expires_in * 1000 }));
+  const opened = opt["no-browser"] ? false : openBrowser(data.verification_uri_complete);
+  console.log(`CODE: ${data.user_code}\nLINK: ${data.verification_uri_complete}\n${opened ? "Opened the browser. " : "Open the link in a browser (any device). "}Approve the code there; it expires in ${Math.round(data.expires_in / 60)} minutes.`);
+}
+
+async function loginWait() {
+  let pending;
+  try {
+    pending = JSON.parse(fs.readFileSync(PENDING_FILE, "utf8"));
+  } catch {
+    throw new Error("no sign-in in progress — run 'habegit login --start' first");
+  }
+  let interval = (pending.interval || 3) * 1000;
+  while (Date.now() < pending.expires_at + 5000) {
+    const { data } = await postForm("/auth/device/token", { device_code: pending.device_code });
+    if (data.access_token) {
+      installToken(data.access_token);
+      fs.rmSync(PENDING_FILE, { force: true });
+      console.log(`Signed in to ${URL_} as ${data.user.username} (scope ${data.scope}). Token stored in ${TOKEN_FILE}; git is configured.`);
+      return;
+    }
+    if (data.error === "slow_down") interval += 2000;
+    else if (data.error !== "authorization_pending") {
+      fs.rmSync(PENDING_FILE, { force: true });
+      throw new Error(data.error === "access_denied" ? "the request was denied in the browser" : `sign-in failed: ${data.error_description || data.error || "unknown error"}`);
+    }
+    await new Promise((r) => setTimeout(r, interval));
+  }
+  fs.rmSync(PENDING_FILE, { force: true });
+  throw new Error("the code expired — run 'habegit login' again");
 }
 
 function parseArgs(argv) {
@@ -66,7 +140,7 @@ function currentRepo(opt) {
   const origin = sh("git remote get-url origin");
   const m = new RegExp(`${HOST.replace(/\./g, "\\.")}/git/([^/]+/[^/]+?)(?:\\.git)?$`).exec(origin);
   if (m) return m[1];
-  throw new Error("Not inside a githab clone — pass --repo owner/name");
+  throw new Error("Not inside a habegit clone — pass --repo owner/name");
 }
 const enc = (r) => r.split("/").map(encodeURIComponent).join("/");
 const out = (x) => console.log(typeof x === "string" ? x : JSON.stringify(x, null, 2));
@@ -77,10 +151,16 @@ function issueLine(i) {
   return `${repo}#${i.number}\t${i.state}/${i.status}\t${i.priority !== "none" ? i.priority + "\t" : ""}${i.title}${labels}${i.assignee ? " @" + i.assignee : ""}`;
 }
 
-const HELP = `githab — CLI for ${URL_}
+const HELP = `habegit — CLI for ${URL_}
 
-Usage: githab <command> [args] [--repo owner/name] [--json]
+Usage: habegit <command> [args] [--repo owner/name] [--json]
 
+  login [--scope read|write|admin] [--no-browser] [--client name]
+                                       sign in through the browser (device code); stores the token
+                                       and configures git. Agents: run 'login --start', show CODE/LINK
+                                       to the user, then 'login --wait' (blocks up to 10 minutes)
+  logout                               revoke this machine's token and remove the local config
+  status                               show server, token and git configuration state
   whoami                               show the authenticated user
   repos [query]                        list repositories
   repo create <name> [--public] [--description d] [--readme]
@@ -105,10 +185,10 @@ Usage: githab <command> [args] [--repo owner/name] [--json]
   milestones                           list milestones
   milestone create --title t [--start YYYY-MM-DD] [--due YYYY-MM-DD] [--description d]
   roadmap [--all-repos]                milestones + scheduled issues
-  api <METHOD> <path> [json-body]      raw API call, e.g. githab api GET /repos
+  api <METHOD> <path> [json-body]      raw API call, e.g. habegit api GET /repos
 
-Repository defaults to the githab 'origin' remote of the current directory.
-Auth: GITHAB_TOKEN (or ~/.config/githab/token). Server: GITHAB_URL.`;
+Repository defaults to the habegit 'origin' remote of the current directory.
+Auth: HABEGIT_TOKEN or ~/.config/habegit/token (written by 'habegit login'). Server: HABEGIT_URL.`;
 
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2);
@@ -120,6 +200,48 @@ async function main() {
     case "--help":
     case "-h":
       return out(HELP);
+    case "login": {
+      if (opt.wait) return loginWait();
+      await loginStart(opt);
+      if (opt.start) return;
+      return loginWait();
+    }
+    case "logout": {
+      if (token()) {
+        try {
+          await api("DELETE", "/user/token");
+          console.log("Token revoked on the server.");
+        } catch (e) {
+          console.log("Could not revoke the token on the server: " + e.message);
+        }
+      }
+      for (const f of [TOKEN_FILE, GIT_INCLUDE, PENDING_FILE]) fs.rmSync(f, { force: true });
+      sh(`git config --global --unset-all include.path "${GIT_INCLUDE.replace(/[.]/g, "\\\\.")}"`);
+      return out("Signed out: removed ~/.config/habegit/{token,gitconfig} and the git include.");
+    }
+    case "status": {
+      const lines = [`server   ${URL_}`];
+      try {
+        const r = await fetch(URL_ + "/healthz");
+        lines.push(`reach    ${r.status === 200 ? "ok" : "HTTP " + r.status}`);
+      } catch (e) {
+        lines.push(`reach    FAILED (${e.cause?.code || e.message}) — host blocked or offline`);
+      }
+      const src = process.env.HABEGIT_TOKEN ? "HABEGIT_TOKEN" : process.env.HABEGIT_PAT ? "HABEGIT_PAT" : fs.existsSync(TOKEN_FILE) ? TOKEN_FILE : null;
+      lines.push(`token    ${src ? "from " + src : "none — run 'habegit login'"}`);
+      if (src) {
+        try {
+          const u = await api("GET", "/user");
+          lines.push(`user     ${u.username} (scope ${u.token_scope})`);
+        } catch (e) {
+          lines.push(`user     token rejected: ${e.message}`);
+        }
+      }
+      const inc = sh("git config --global --get-all include.path").split("\n").includes(GIT_INCLUDE);
+      const hdr = sh(`git config --global --get-urlmatch http.extraHeader ${URL_}/git/x/y.git`);
+      lines.push(`git      ${inc ? "include " + GIT_INCLUDE : hdr ? "extraHeader set" : "not configured (private repos/branches need it)"}`);
+      return out(lines.join("\n"));
+    }
     case "whoami":
       return out(await api("GET", "/user"));
     case "repos": {
@@ -127,14 +249,14 @@ async function main() {
       return json ? out(r) : out(r.map((x) => `${x.full_name}\t${x.visibility}\t${x.default_branch}\t${x.description || ""}`).join("\n") || "(none)");
     }
     case "repo": {
-      if (pos[0] !== "create" || !pos[1]) throw new Error("usage: githab repo create <name>");
+      if (pos[0] !== "create" || !pos[1]) throw new Error("usage: habegit repo create <name>");
       return out(await api("POST", "/repos", { name: pos[1], visibility: opt.public ? "public" : "private", description: opt.description, readme: !!opt.readme }));
     }
     case "clone": {
-      if (!pos[0]) throw new Error("usage: githab clone owner/name [dir]");
+      if (!pos[0]) throw new Error("usage: habegit clone owner/name [dir]");
       const dir = pos[1] || pos[0].split("/")[1];
-      const t = token();
-      const helper = path.join(__dirname, "git-credential-githab.sh");
+      const t = sh("git config --global --get-all include.path").split("\n").includes(GIT_INCLUDE) ? "" : token();
+      const helper = path.join(__dirname, "git-credential-habegit.sh");
       const cfg = t ? `-c credential.${URL_}.helper= -c credential.${URL_}.helper='!"${helper}"' -c http.proactiveAuth=basic` : "";
       execSync(`git ${cfg} clone ${URL_}/git/${pos[0]}.git "${dir}"`, { stdio: "inherit" });
       if (t) {
@@ -164,7 +286,7 @@ async function main() {
         const i = await api("GET", `/repos/${repo()}/issues/${sub}`);
         if (json) return out(i);
         let s = `#${i.number} ${i.title}\n${i.state} · status ${i.status} · priority ${i.priority}${i.assignee ? " · @" + i.assignee : ""}${i.milestone ? " · milestone " + i.milestone.title : ""}${i.due_date ? " · due " + i.due_date : ""}\nlabels: ${i.labels.join(", ") || "-"}\n\n${i.body || "(no description)"}\n`;
-        for (const t of i.timeline) s += t.kind === "comment" ? `\n--- ${t.author} (${t.created_at}):\n${t.body}\n` : `\n· ${t.author || "githab"} ${JSON.stringify(t.event)}`;
+        for (const t of i.timeline) s += t.kind === "comment" ? `\n--- ${t.author} (${t.created_at}):\n${t.body}\n` : `\n· ${t.author || "habegit"} ${JSON.stringify(t.event)}`;
         return out(s);
       }
       const n = pos[1];
@@ -229,7 +351,7 @@ async function main() {
       return json ? out(r) : out(r.map((m) => `${m.id}\t${m.state}\t${m.start_date || "-"} → ${m.due_date || "-"}\t${m.closed_issues}/${m.open_issues + m.closed_issues} done\t${m.title}`).join("\n") || "(none)");
     }
     case "milestone": {
-      if (pos[0] !== "create") throw new Error("usage: githab milestone create --title t");
+      if (pos[0] !== "create") throw new Error("usage: habegit milestone create --title t");
       return out(await api("POST", `/repos/${enc(currentRepo(opt))}/milestones`, { title: opt.title, description: opt.description, start_date: opt.start, due_date: opt.due }));
     }
     case "roadmap": {
@@ -249,11 +371,11 @@ async function main() {
       return out(await api((method || "GET").toUpperCase(), p || "/user", body ? JSON.parse(body) : undefined));
     }
     default:
-      throw new Error(`unknown command '${cmd}' — run 'githab help'`);
+      throw new Error(`unknown command '${cmd}' — run 'habegit help'`);
   }
 }
 
 main().catch((e) => {
-  console.error("githab: " + e.message);
+  console.error("habegit: " + e.message);
   process.exit(1);
 });

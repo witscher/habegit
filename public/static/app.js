@@ -4,7 +4,7 @@
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const api = (url, opts = {}) =>
-    fetch(url, { credentials: "same-origin", ...opts, headers: { "content-type": "application/json", "x-githab-csrf": "1", ...(opts.headers || {}) } }).then(async (r) => {
+    fetch(url, { credentials: "same-origin", ...opts, headers: { "content-type": "application/json", "x-habegit-csrf": "1", ...(opts.headers || {}) } }).then(async (r) => {
       const j = r.status === 204 ? {} : await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || r.statusText);
       return j;

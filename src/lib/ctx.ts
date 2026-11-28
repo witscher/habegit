@@ -42,7 +42,7 @@ export function checkCsrf(c: C, p: Principal) {
   if (p.via === "token" || p.via === "anon") return;
   const m = c.req.method;
   if (m === "GET" || m === "HEAD" || m === "OPTIONS") return;
-  if (c.req.header("x-githab-csrf")) return;
+  if (c.req.header("x-habegit-csrf")) return;
   const origin = c.req.header("origin");
   const host = new URL(c.req.url).host;
   if (origin) {

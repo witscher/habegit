@@ -11,6 +11,7 @@ import { registerIssueRoutes } from "./issues";
 import { registerMrRoutes } from "./mrs";
 import { registerSettingsRoutes } from "./settings";
 import { registerHomeRoutes } from "./home";
+import { registerDeviceRoutes } from "./device";
 
 export const ui = new Hono<AppEnv>();
 
@@ -68,6 +69,7 @@ ui.use("*", async (c, next) => {
   await next();
 });
 
+registerDeviceRoutes(ui);
 registerSettingsRoutes(ui);
 registerHomeRoutes(ui);
 registerCodeRoutes(ui, "/p", true);

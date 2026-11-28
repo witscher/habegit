@@ -1,26 +1,26 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "githab",
+  "name": "habegit",
   "account_id": "d720debfd5c7682522c61f447924021f",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
-  "routes": [{ "pattern": "githab.davebuilds.net", "custom_domain": true }],
+  "routes": [{ "pattern": "habegit.davebuilds.net", "custom_domain": true }],
   "limits": { "cpu_ms": 300000 },
   "observability": { "enabled": true },
   "assets": { "directory": "public", "binding": "ASSETS" },
   "vars": {
     "ACCESS_TEAM_DOMAIN": "https://purple-dew-60b2.cloudflareaccess.com",
     "ACCESS_AUD": "131a34d53cc974fd35c765ae09e7cc9e9727afd531cab6f7d760d1eb5b9ff67a",
-    "PUBLIC_URL": "https://githab.davebuilds.net"
+    "PUBLIC_URL": "https://habegit.davebuilds.net"
   },
   "durable_objects": { "bindings": [{ "name": "REPO", "class_name": "RepoStore" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RepoStore"] }],
-  "d1_databases": [{ "binding": "DB", "database_name": "githab", "database_id": "758f4bff-30e7-4e88-af67-1a012ad4da01", "migrations_dir": "migrations" }],
-  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "githab-objects" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "habegit", "database_id": "758f4bff-30e7-4e88-af67-1a012ad4da01", "migrations_dir": "migrations" }],
+  "r2_buckets": [{ "binding": "BLOBS", "bucket_name": "habegit-objects" }],
   "queues": {
-    "producers": [{ "binding": "EVENTS", "queue": "githab-events" }],
-    "consumers": [{ "queue": "githab-events", "max_batch_size": 5, "max_retries": 3 }]
+    "producers": [{ "binding": "EVENTS", "queue": "habegit-events" }],
+    "consumers": [{ "queue": "habegit-events", "max_batch_size": 5, "max_retries": 3 }]
   }
 }

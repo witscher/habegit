@@ -1,12 +1,12 @@
 ---
 name: work-on-issue
-description: Pick up a githab issue end to end — read it, branch, implement, test, push and open a merge request that closes it.
+description: Pick up a habeGit issue end to end — read it, branch, implement, test, push and open a merge request that closes it.
 argument-hint: "<issue-number> [owner/repo]"
 ---
 
-Work on githab issue **$ARGUMENTS**.
+Work on habeGit issue **$ARGUMENTS**.
 
-1. Determine the repository: the second argument if given, otherwise the current project's githab `origin` (or the only repository cloned under `~/githab`). If ambiguous, list candidates with `list_repositories` and ask.
+1. Determine the repository: the second argument if given, otherwise the current project's habeGit `origin` (or the only repository cloned under `~/habegit`). If ambiguous, list candidates with `list_repositories` and ask.
 2. Read the issue with `get_issue` (full timeline). Summarize the goal and acceptance criteria in 2–4 bullets. If requirements are unclear, ask before coding.
 3. Set the issue status to `in_progress` (`update_issue`), and assign it to the authenticated user if unassigned (`whoami`).
 4. `git fetch origin` and create a branch `issue-<n>-<slug>` from the up-to-date default branch.

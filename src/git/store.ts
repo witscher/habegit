@@ -752,7 +752,7 @@ export class RepoStore extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- HTTP (git protocol)
   async fetch(request: Request): Promise<Response> {
-    const ctxHeader = request.headers.get("x-githab-ctx");
+    const ctxHeader = request.headers.get("x-habegit-ctx");
     if (!ctxHeader) return new Response("missing context", { status: 400 });
     const gctx = JSON.parse(ctxHeader) as GitCtx;
     if (!this.getMeta("repo_id")) this.setMeta("repo_id", gctx.repoId);

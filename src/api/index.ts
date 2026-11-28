@@ -7,6 +7,10 @@ import * as S from "../lib/services";
 import { HttpError, repoStub, personFor } from "../lib/services";
 import { randomToken, sha256Hex, uuid, encrypt } from "../lib/crypto";
 import { dec } from "../git/util";
+import { createToken } from "../lib/tokens";
+import { registerDeviceApi } from "./device";
+
+export { createToken };
 
 export const api = new Hono<AppEnv>();
 
@@ -18,9 +22,12 @@ api.onError((err, c) => {
 
 api.use("*", async (c, next) => {
   const p = await principal(c);
-  checkCsrf(c, p);
+  // device sign-in endpoints never use cookies or the caller's identity → no CSRF exposure
+  if (!c.req.path.startsWith("/api/v1/auth/")) checkCsrf(c, p);
   await next();
 });
+
+registerDeviceApi(api);
 
 async function body<T = Record<string, unknown>>(c: C): Promise<T> {
   try {
@@ -107,25 +114,23 @@ export function mrJson(m: MergeRequest) {
 // ------------------------------------------------------------------ user & tokens
 api.get("/user", async (c) => {
   const u = await requireUser(c);
-  return c.json({ id: u.id, username: u.username, email: u.email, display_name: u.display_name, is_admin: !!u.is_admin });
+  const p = await principal(c);
+  return c.json({ id: u.id, username: u.username, email: u.email, display_name: u.display_name, is_admin: !!u.is_admin, auth: p.via, token_scope: p.tokenScope ?? null, token_id: p.tokenId ?? null });
+});
+
+// revoke the token used for this request (habegit logout) — works with any scope
+api.delete("/user/token", async (c) => {
+  const p = await principal(c);
+  if (p.via !== "token" || !p.tokenId) throw new HttpError(400, "this request was not authenticated with a token");
+  await c.env.DB.prepare("DELETE FROM tokens WHERE id = ?").bind(p.tokenId).run();
+  return c.body(null, 204);
 });
 
 api.get("/user/tokens", async (c) => {
   const u = await requireUser(c, "admin");
-  const r = await c.env.DB.prepare("SELECT id, name, prefix, scope, repo_ids, created_at, last_used_at, expires_at FROM tokens WHERE user_id = ? ORDER BY created_at DESC").bind(u.id).all();
+  const r = await c.env.DB.prepare("SELECT id, name, prefix, scope, repo_ids, created_at, last_used_at, expires_at, source FROM tokens WHERE user_id = ? ORDER BY created_at DESC").bind(u.id).all();
   return c.json(r.results);
 });
-
-export async function createToken(c: C, userId: string, name: string, scope: string, expiresDays: number | null, repoIds: string[] | null) {
-  if (!name.trim()) throw new HttpError(400, "token name required");
-  if (!["read", "write", "admin"].includes(scope)) throw new HttpError(400, "invalid scope");
-  const token = TOKEN_PREFIX + randomToken(36);
-  const id = uuid();
-  await c.env.DB.prepare("INSERT INTO tokens (id, user_id, name, token_hash, prefix, scope, repo_ids, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-    .bind(id, userId, name.trim(), await sha256Hex(token), token.slice(0, 10), scope, repoIds && repoIds.length ? JSON.stringify(repoIds) : null, now(), expiresDays ? now() + expiresDays * 86400 : null)
-    .run();
-  return { id, token };
-}
 
 api.post("/user/tokens", async (c) => {
   const u = await requireUser(c, "admin");

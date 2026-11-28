@@ -1,6 +1,6 @@
-# githab
+# habeGit
 
-A GitHub/GitLab-style git forge that runs entirely on Cloudflare — live at **https://githab.davebuilds.net**.
+A GitHub/GitLab-style git forge that runs entirely on Cloudflare — live at **https://habegit.davebuilds.net**.
 
 - **Git over HTTPS** (smart HTTP protocol v2 and v0/v1): clone, fetch, push, shallow/deepen/unshallow, partial clone (`--filter=blob:none`), tags, atomic pushes, push options.
 - **Web UI behind Cloudflare Access** — code browser with syntax highlighting, README rendering, blame-free history, commit/compare diffs, branches/tags, code search, file finder (`t`), tar.gz archives, in-browser editing/uploading.
@@ -11,7 +11,8 @@ A GitHub/GitLab-style git forge that runs entirely on Cloudflare — live at **h
 - **Merge requests**: compare, commits, diff with inline review comments, 3-way merge (merge commit / squash / fast-forward) with conflict detection, drafts, retargeting, "merged by push" detection, `git push -o mr.create`.
 - **Branch protection** (no force-push / no deletion / require MR), collaborators (read/write/admin), webhooks (HMAC-signed, delivery log), **push mirroring** to GitHub, **GitHub import** (all refs + issues, comments, labels, milestones).
 - **REST API** (`/api/v1`) and **MCP server** (`/mcp`, streamable HTTP, 31 tools).
-- **Claude Code plugin** in [`claude-plugin/`](claude-plugin/) (published separately on GitHub) for local and cloud sessions.
+- **Agent onboarding**: a public [`/AGENTS.md`](https://habegit.davebuilds.net/AGENTS.md) tells any coding agent how to sign in (browser device-code flow behind Access), configure git, install the Claude Code plugin and create repositories.
+- **Claude Code plugin** in [`claude-plugin/`](claude-plugin/), published as the marketplace [`witscher/habegit-claude`](https://github.com/witscher/habegit-claude), for local and cloud sessions.
 
 ## Architecture
 
@@ -20,7 +21,7 @@ Browser ──Access──┐                         ┌─ D1 (users, repos, t
 git / API / MCP ──┼─> Worker (Hono) ────────┼─ Durable Object per repository (SQLite):
 anonymous /p/* ───┘     │                   │    git objects (zlib), commit index, refs, HEAD
                         │                   ├─ R2: objects > 4 MB
-                        └─ Queue githab-events → webhooks, MR sync, issue auto-close, mirror push, imports
+                        └─ Queue habegit-events → webhooks, MR sync, issue auto-close, mirror push, imports
 ```
 
 - `src/git/` — the git implementation: pkt-line, streaming packfile reader (ofs/ref deltas, thin packs), pack writer, protocol v2/v0 upload-pack, receive-pack, generation numbers, merge-base, revision walking, shallow logic, tree diff, 3-way merge (diff3), tar.gz archives, git HTTP client (import / push mirror).
@@ -33,39 +34,49 @@ anonymous /p/* ───┘     │                   │    git objects (zlib),
 
 | Access application | Destinations | Policy |
 | --- | --- | --- |
-| `githab` | `githab.davebuilds.net` | `David_at_heidt.biz allow`, `claude-mbpro access` (service token acts as the first admin) |
-| `githab public endpoints` | `/git`, `/api`, `/mcp`, `/p` (+ `/*`), `/static/*`, `/healthz` | `bypass for everyone` — the Worker authenticates these itself |
+| `habegit` | `habegit.davebuilds.net` | `David_at_heidt.biz allow`, `claude-mbpro access` (service token acts as the first admin) |
+| `habeGit public endpoints` | `/git`, `/api`, `/mcp`, `/p` (+ `/*`), `/static/*`, `/healthz`, `/AGENTS.md`, `/agents.md`, `/llms.txt`, `/.well-known`, `/register`, `/token`, `/authorize` | `bypass for everyone` — the Worker authenticates these itself |
 
-The Worker additionally validates the Access JWT for every UI request (`ACCESS_AUD` = the `githab` app's AUD). To add people: extend the Access policy; users are created on first sign-in, admins can promote them under `/admin`, repo owners add them as collaborators.
+The Worker additionally validates the Access JWT for every UI request (`ACCESS_AUD` = the `habegit` app's AUD). To add people: extend the Access policy; users are created on first sign-in, admins can promote them under `/admin`, repo owners add them as collaborators.
+
+## Connecting a coding agent
+
+Tell the agent: *"Set up habeGit from https://habegit.davebuilds.net/AGENTS.md"*. The guide walks it through:
+
+1. `POST /api/v1/auth/device` → a code like `BCDF-GHJK` and a link to `/login/device?code=…`, which it opens in your browser.
+2. You sign in through Access, check the code and machine name, pick the permission and approve.
+3. The agent polls `POST /api/v1/auth/device/token` and receives a token (issued exactly once, never stored server-side in plain text). It writes `~/.config/habegit/token` and `~/.config/habegit/gitconfig` (an include that sends `X-Habegit-Token` to habeGit, so private branches are visible) — nothing else in your git config changes.
+4. Claude Code additionally installs the plugin (`claude plugin marketplace add witscher/habegit-claude && claude plugin install habegit@habegit`); then `/reload-plugins`.
+
+Codes expire after 10 minutes and are single-use; tokens from device sign-in are labelled *device login* under Settings → Access tokens. The plugin CLI does the same with `habegit login` (agents: `habegit login --start`, then `habegit login --wait`).
 
 ## Usage
 
 ```bash
-# token: https://githab.davebuilds.net/settings/tokens
-git clone https://githab.davebuilds.net/git/david/<repo>.git        # username: anything, password: ghb_… token
-git push https://githab.davebuilds.net/git/david/new-repo.git main  # creates a private repo on first push
+# token: https://habegit.davebuilds.net/settings/tokens
+git clone https://habegit.davebuilds.net/git/david/<repo>.git        # username: anything, password: hbg_… token
+git push https://habegit.davebuilds.net/git/david/new-repo.git main  # creates a private repo on first push
 git push -o mr.create -o mr.title="Fix x" -o mr.description="Closes #3" origin HEAD
-curl -H "Authorization: Bearer ghb_…" https://githab.davebuilds.net/api/v1/repos
+curl -H "Authorization: Bearer hbg_…" https://habegit.davebuilds.net/api/v1/repos
 ```
 
-Private branches in a public repository are only visible when git sends your token, and git only answers auth challenges — so set this once (git ≥ 2.46), or use the header variant for older git:
+Private branches in a public repository are only visible when git sends your token, and git only answers auth challenges. The device sign-in configures this automatically; manually, use the header variant:
 
 ```bash
-git config --global http.https://githab.davebuilds.net/.proactiveAuth basic
-git config --global http.https://githab.davebuilds.net/.extraHeader "X-Githab-Token: ghb_…"
+git config --global http.https://habegit.davebuilds.net/.extraHeader "X-Habegit-Token: hbg_…"
 ```
 
-Public repositories: anonymous `git clone https://githab.davebuilds.net/git/<owner>/<repo>.git`, read-only web view at `https://githab.davebuilds.net/p/<owner>/<repo>`.
+Public repositories: anonymous `git clone https://habegit.davebuilds.net/git/<owner>/<repo>.git`, read-only web view at `https://habegit.davebuilds.net/p/<owner>/<repo>`.
 
 ## Development & deployment
 
 ```bash
 npm install
-npx wrangler d1 migrations apply githab --local
+npx wrangler d1 migrations apply habegit --local
 npm run dev            # wrangler dev on :8787 — uses .dev.vars (DEV_USER_EMAIL signs you in locally)
 npm run typecheck
 npm run deploy         # cf deploy (cloudflare.config.ts)
-cf d1 migrations apply 758f4bff-30e7-4e88-af67-1a012ad4da01 --dir migrations   # schema changes
+cf d1 migrations apply <habegit-d1-id> --dir migrations   # schema changes
 ```
 
 `.dev.vars` (not committed):
@@ -76,7 +87,7 @@ PUBLIC_URL=http://localhost:8787
 ENCRYPTION_KEY=local-dev-key
 ```
 
-Production secret: `ENCRYPTION_KEY` (encrypts mirror/import tokens and webhook secrets). Resources: D1 `githab`, R2 `githab-objects`, Queue `githab-events`, Durable Object class `RepoStore`, custom domain `githab.davebuilds.net`.
+Production secret: `ENCRYPTION_KEY` (encrypts mirror/import tokens and webhook secrets). Resources: D1 `habegit`, R2 `habegit-objects`, Queue `habegit-events`, Durable Object class `RepoStore`, custom domain `habegit.davebuilds.net`.
 
 ## Limits
 

@@ -4,7 +4,7 @@ import { pkt, FLUSH, DELIM, StreamReader, pktText, demuxSideband } from "./pktli
 import { readPack, writePackStream } from "./pack";
 import { concat, ZERO_OID, matchesAny } from "./util";
 
-const UA = "git/2.47.0 (githab)";
+const UA = "git/2.47.0 (habegit)";
 
 function normalizeUrl(url: string) {
   let u = url.trim().replace(/\/+$/, "");
@@ -29,7 +29,7 @@ async function discoverV2(url: string, auth: string | null) {
 export async function lsRemote(url: string, auth: string | null): Promise<{ refs: { name: string; oid: string }[]; head: string | null }> {
   url = normalizeUrl(url);
   await discoverV2(url, auth);
-  const body = concat([pkt("command=ls-refs\n"), pkt("agent=githab/1.0\n"), pkt("object-format=sha1\n"), DELIM, pkt("symrefs\n"), pkt("peel\n"), pkt("ref-prefix HEAD\n"), pkt("ref-prefix refs/heads/\n"), pkt("ref-prefix refs/tags/\n"), FLUSH]);
+  const body = concat([pkt("command=ls-refs\n"), pkt("agent=habegit/1.0\n"), pkt("object-format=sha1\n"), DELIM, pkt("symrefs\n"), pkt("peel\n"), pkt("ref-prefix HEAD\n"), pkt("ref-prefix refs/heads/\n"), pkt("ref-prefix refs/tags/\n"), FLUSH]);
   const r = await fetch(`${url}/git-upload-pack`, {
     method: "POST",
     headers: headers(auth, { "git-protocol": "version=2", "content-type": "application/x-git-upload-pack-request", accept: "application/x-git-upload-pack-result" }),
@@ -64,7 +64,7 @@ export async function importFromRemote(store: RepoStore, rawUrl: string, auth: s
   let objects = 0;
   if (wants.length) {
     const haves = store.listRefs().map((r) => r.oid);
-    const lines = [pkt("command=fetch\n"), pkt("agent=githab/1.0\n"), pkt("object-format=sha1\n"), DELIM, pkt("ofs-delta\n"), pkt("no-progress\n")];
+    const lines = [pkt("command=fetch\n"), pkt("agent=habegit/1.0\n"), pkt("object-format=sha1\n"), DELIM, pkt("ofs-delta\n"), pkt("no-progress\n")];
     for (const w of wants) lines.push(pkt(`want ${w}\n`));
     for (const h of haves) lines.push(pkt(`have ${h}\n`));
     lines.push(pkt("done\n"), FLUSH);
@@ -136,7 +136,7 @@ export async function pushMirror(store: RepoStore, rawUrl: string, auth: string 
   const haves = [...remote.values()].filter((o) => store.has(o));
   const wants = cmds.filter((c) => c.new !== ZERO_OID).map((c) => c.new);
   const lines: Uint8Array[] = [];
-  const capStr = ["report-status", "agent=githab/1.0"].concat(caps.has("delete-refs") ? ["delete-refs"] : []).join(" ");
+  const capStr = ["report-status", "agent=habegit/1.0"].concat(caps.has("delete-refs") ? ["delete-refs"] : []).join(" ");
   cmds.forEach((c, i) => lines.push(pkt(`${c.old} ${c.new} ${c.ref}${i === 0 ? "\0" + capStr : ""}\n`)));
   lines.push(FLUSH);
   let body: BodyInit;

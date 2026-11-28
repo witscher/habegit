@@ -77,7 +77,7 @@ async function onPush(env: Env, repo: Repo, actor: User | null, updates: RefUpda
       await env.DB.prepare("UPDATE merge_requests SET head_oid = ?, updated_at = ? WHERE id = ?").bind(u.new, now(), mr.id).run();
       await addMrEvent(env, repo, mr.id, actor, { type: "pushed", count: commits.length, after: u.new, commits: commits.slice(0, 10).map((c) => ({ oid: c.oid, summary: c.summary })) });
     }
-    // merge requests targeting this branch: detect merges done outside githab
+    // merge requests targeting this branch: detect merges done outside habegit
     if (!deleted) {
       const tgtMRs = (await env.DB.prepare("SELECT * FROM merge_requests WHERE repo_id = ? AND target_branch = ? AND state = 'open'").bind(repo.id, branch).all<{ id: number; number: number; source_branch: string; title: string; body: string }>()).results;
       for (const mr of tgtMRs) {
@@ -123,7 +123,7 @@ export function basicAuth(token: string) {
 
 // ------------------------------------------------------------------ import
 async function gh<T>(url: string, token: string | null): Promise<{ data: T; next: string | null }> {
-  const r = await fetch(url, { headers: { accept: "application/vnd.github+json", "user-agent": "githab-importer", ...(token ? { authorization: "Bearer " + token } : {}) } });
+  const r = await fetch(url, { headers: { accept: "application/vnd.github+json", "user-agent": "habegit-importer", ...(token ? { authorization: "Bearer " + token } : {}) } });
   if (!r.ok) throw new Error(`GitHub API ${r.status} for ${url}`);
   const link = r.headers.get("link") ?? "";
   const next = /<([^>]+)>;\s*rel="next"/.exec(link)?.[1] ?? null;
@@ -273,9 +273,9 @@ export async function deliver(env: Env, repo: Repo, actor: User | null, event: s
 
 export async function deliverOne(env: Env, h: Webhook, event: string, body: string) {
   const id = crypto.randomUUID();
-  const headers: Record<string, string> = { "content-type": "application/json", "user-agent": "githab-hookshot/1.0", "x-githab-event": event, "x-githab-delivery": id };
+  const headers: Record<string, string> = { "content-type": "application/json", "user-agent": "habegit-hookshot/1.0", "x-habegit-event": event, "x-habegit-delivery": id };
   const secret = await decrypt(env.ENCRYPTION_KEY, h.secret);
-  if (secret) headers["x-githab-signature-256"] = "sha256=" + (await hmacHex(secret, body));
+  if (secret) headers["x-habegit-signature-256"] = "sha256=" + (await hmacHex(secret, body));
   const start = Date.now();
   let status: number | null = null;
   let error: string | null = null;
@@ -338,7 +338,7 @@ export async function afterPush(env: Env, waitUntil: (p: Promise<unknown>) => vo
     }
   }
   if (!lines.length) return null;
-  return "\n" + lines.map((l) => "githab: " + l).join("\n") + "\n\n";
+  return "\n" + lines.map((l) => "habegit: " + l).join("\n") + "\n\n";
 }
 
 async function firstCommitTitle(env: Env, repo: Repo, u: RefUpdate): Promise<string | null> {

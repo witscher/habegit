@@ -7,6 +7,7 @@ import { HttpError, repoStub } from "../lib/services";
 import { getBranchRules, getCollaborators, getUserByName, now, parseJsonArray, type Webhook, type User, listReposForUser } from "../lib/db";
 import { encrypt } from "../lib/crypto";
 import { createToken } from "../api";
+import { PLUGIN_MARKETPLACE } from "../agents-md";
 import { deliverOne } from "../lib/events";
 import { Icon, Time, Layout, Flash } from "./components";
 import { type RV, repoView, RepoPage, redirect, getRefs, flashFrom } from "./common";
@@ -250,13 +251,13 @@ async function settingsPage(v: RV, section: string) {
           <form method="post" action={`${base}/settings/webhooks`} class="box-body" style="border-top:1px solid var(--border2)">
             <div class="field">
               <label>Payload URL</label>
-              <input type="url" name="url" placeholder="https://example.com/hooks/githab" required />
+              <input type="url" name="url" placeholder="https://example.com/hooks/habegit" required />
             </div>
             <div class="field">
               <label>Secret</label>
               <input type="text" name="secret" placeholder="optional — signs payloads with HMAC-SHA256" />
               <div class="hint">
-                Sent as <code>X-Githab-Signature-256: sha256=&lt;hex&gt;</code>. Event name in <code>X-Githab-Event</code>.
+                Sent as <code>X-Habegit-Signature-256: sha256=&lt;hex&gt;</code>. Event name in <code>X-Habegit-Event</code>.
               </div>
             </div>
             <div class="field">
@@ -315,7 +316,7 @@ async function settingsPage(v: RV, section: string) {
           <Icon name="refresh" /> <strong>Push mirror</strong>
         </div>
         <form method="post" action={`${base}/settings/mirror`} class="box-body">
-          <p class="muted">After every push, githab force-pushes all branches and tags to this remote (e.g. a GitHub repository) and removes branches that were deleted here.</p>
+          <p class="muted">After every push, habeGit force-pushes all branches and tags to this remote (e.g. a GitHub repository) and removes branches that were deleted here.</p>
           <div class="field">
             <label>Remote URL</label>
             <input type="url" name="url" value={repo.mirror_url ?? ""} placeholder="https://github.com/you/repo.git" />
@@ -412,7 +413,7 @@ async function requireUser(c: C) {
 
 async function tokensPage(c: C, fresh?: { token: string; name: string }) {
   const user = await requireUser(c);
-  const tokens = (await c.env.DB.prepare("SELECT * FROM tokens WHERE user_id = ? ORDER BY created_at DESC").bind(user.id).all<{ id: string; name: string; prefix: string; scope: string; repo_ids: string | null; created_at: number; last_used_at: number | null; expires_at: number | null }>()).results;
+  const tokens = (await c.env.DB.prepare("SELECT * FROM tokens WHERE user_id = ? ORDER BY created_at DESC").bind(user.id).all<{ id: string; name: string; prefix: string; scope: string; repo_ids: string | null; created_at: number; last_used_at: number | null; expires_at: number | null; source: string | null }>()).results;
   const repos = await listReposForUser(c.env, user, {});
   const byId = new Map(repos.map((r) => [r.id, `${r.owner}/${r.name}`]));
   return c.html(
@@ -437,7 +438,7 @@ async function tokensPage(c: C, fresh?: { token: string; name: string }) {
 # Public repos with private branches: send credentials up front (git >= 2.46)
 git config --global http.${c.env.PUBLIC_URL}/.proactiveAuth basic
 # or, for any git version:
-git config --global http.${c.env.PUBLIC_URL}/.extraHeader "X-Githab-Token: ${fresh.token}"`}</pre>
+git config --global http.${c.env.PUBLIC_URL}/.extraHeader "X-Habegit-Token: ${fresh.token}"`}</pre>
               </div>
             ) : null}
             <div class="box">
@@ -451,7 +452,7 @@ git config --global http.${c.env.PUBLIC_URL}/.extraHeader "X-Githab-Token: ${fre
                   <div class="item" style="align-items:center">
                     <Icon name="key" />
                     <div class="grow">
-                      <strong>{t.name}</strong> <span class="badge">{t.scope}</span> <code class="small">{t.prefix}…</code>
+                      <strong>{t.name}</strong> <span class="badge">{t.scope}</span> <code class="small">{t.prefix}…</code>{t.source === "device" ? <span class="badge">device login</span> : null}
                       <div class="small muted">
                         Created <Time ts={t.created_at} /> · last used <Time ts={t.last_used_at} /> · {t.expires_at ? (t.expires_at < now() ? <strong style="color:var(--red)">expired</strong> : <>expires {new Date(t.expires_at * 1000).toISOString().slice(0, 10)}</>) : "never expires"}
                         {t.repo_ids ? <> · only {parseJsonArray(t.repo_ids).map((id) => byId.get(id) ?? "deleted repo").join(", ")}</> : " · all repositories"}
@@ -558,7 +559,7 @@ async function profilePage(c: C) {
 async function claudePage(c: C, fresh?: string) {
   const user = await requireUser(c);
   const host = new URL(c.env.PUBLIC_URL).host;
-  const env = `GITHAB_URL=${c.env.PUBLIC_URL}\nGITHAB_TOKEN=${fresh ?? "ghb_…your token…"}\n# optional: repositories to clone at session start\nGITHAB_REPOS=${user.username}/my-repo`;
+  const env = `HABEGIT_URL=${c.env.PUBLIC_URL}\nHABEGIT_TOKEN=${fresh ?? "hbg_…your token…"}\n# optional: repositories to clone at session start\nHABEGIT_REPOS=${user.username}/my-repo`;
   return c.html(
     <Layout title="Claude Code setup" user={user}>
       <main class="wrap-page">
@@ -567,18 +568,30 @@ async function claudePage(c: C, fresh?: string) {
           <div>
             <div class="box">
               <div class="box-head">
-                <Icon name="terminal" /> <strong>Use githab from Claude Code cloud sessions</strong>
+                <Icon name="terminal" /> <strong>Connect a coding agent</strong>
+              </div>
+              <div class="box-body markdown-body compact">
+                <p>Tell your agent (Claude Code, Codex, …):</p>
+                <pre style="user-select:all">{`Set up habeGit from ${c.env.PUBLIC_URL}/AGENTS.md`}</pre>
+                <p>
+                  It reads the public <a href="/AGENTS.md" target="_blank">setup guide</a>, opens this site in your browser to approve a sign-in code, configures git, installs the Claude Code plugin (<code>{PLUGIN_MARKETPLACE}</code>) and can then create repositories for you. Approved devices appear under <a href="/settings/tokens">Access tokens</a>.
+                </p>
+              </div>
+            </div>
+            <div class="box mt16">
+              <div class="box-head">
+                <Icon name="globe" /> <strong>Claude Code cloud sessions</strong>
               </div>
               <div class="box-body markdown-body compact">
                 <ol>
                   <li>
-                    <strong>Install the plugin</strong> in your claude.ai account: open <a href="https://claude.ai/customize/plugins" target="_blank" rel="noopener">claude.ai/customize/plugins</a> → <em>Add marketplace</em> → enter the GitHub repository that hosts the githab plugin marketplace, then enable <code>githab</code>. Locally: <code>/plugin marketplace add &lt;owner&gt;/githab-claude-plugin</code> and <code>/plugin install githab@githab</code>.
+                    <strong>Plugin</strong>: <a href="https://claude.ai/customize/plugins" target="_blank" rel="noopener">claude.ai/customize/plugins</a> → <em>Add marketplace</em> → <code>{PLUGIN_MARKETPLACE}</code>, then enable <code>habegit</code>.
                   </li>
                   <li>
-                    <strong>Allow the host</strong>: in the cloud environment settings choose network access <em>Limited</em> (or Full) and add <code>{host}</code> to the allowed domains.
+                    <strong>Network</strong>: in the cloud environment settings add <code>{host}</code> to the allowed domains.
                   </li>
                   <li>
-                    <strong>Provide a token</strong> — either as environment variables of the cloud environment:
+                    <strong>Token</strong>: without one, Claude signs in per session (you approve a link on any device). For a permanent setup add these environment variables:
                     <form method="post" action="/settings/claude" class="row mt8 mb8">
                       <button class="btn primary sm" type="submit">
                         <Icon name="key" /> Generate a token for Claude
@@ -586,10 +599,10 @@ async function claudePage(c: C, fresh?: string) {
                       <span class="small muted">write scope, never expires, revocable under Access tokens</span>
                     </form>
                     <pre style="user-select:text">{env}</pre>
-                    …or, so the token never enters the VM, as a <em>network secret</em> for <code>{host}</code> with header <code>Authorization</code>, prefix <code>Bearer</code>. githab accepts bearer tokens for git and the API.
+                    …or, so the token never enters the VM, a <em>network secret</em> for <code>{host}</code> with header <code>Authorization</code>, prefix <code>Bearer</code>.
                   </li>
                   <li>
-                    Start a session. The plugin's SessionStart hook configures git credentials, clones <code>GITHAB_REPOS</code> into <code>~/githab/</code>, and connects the githab MCP server (issues, roadmap, merge requests, files). Push with <code>git push -o mr.create</code> to open a merge request.
+                    Start a session. The plugin configures git, clones <code>HABEGIT_REPOS</code> into <code>~/habegit/</code> and connects the habeGit MCP server. <code>git push -o mr.create</code> opens a merge request.
                   </li>
                 </ol>
               </div>

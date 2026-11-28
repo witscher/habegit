@@ -404,7 +404,7 @@ export function Timeline({ items, base, user, canAdmin, kind }: { items: Comment
               })()} />
             </span>
             <span>
-              <strong>{c.author_name ?? "githab"}</strong> {eventText(c.data ? JSON.parse(c.data) : {}, base)} <Time ts={c.created_at} />
+              <strong>{c.author_name ?? "habegit"}</strong> {eventText(c.data ? JSON.parse(c.data) : {}, base)} <Time ts={c.created_at} />
             </span>
           </div>
         ) : (

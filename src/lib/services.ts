@@ -28,11 +28,11 @@ export function repoStub(env: Env, repo: { id: string }) {
   return env.REPO.get(env.REPO.idFromName(repo.id));
 }
 
-export function personFor(user: User | null, fallback = "githab"): Person {
+export function personFor(user: User | null, fallback = "habegit"): Person {
   const d = new Date();
   const off = -d.getTimezoneOffset();
   const tz = (off >= 0 ? "+" : "-") + String(Math.floor(Math.abs(off) / 60)).padStart(2, "0") + String(Math.abs(off) % 60).padStart(2, "0");
-  return { name: user?.display_name || user?.username || fallback, email: user?.email || `${user?.username ?? fallback}@users.githab`, time: Math.floor(Date.now() / 1000), tz };
+  return { name: user?.display_name || user?.username || fallback, email: user?.email || `${user?.username ?? fallback}@users.habegit`, time: Math.floor(Date.now() / 1000), tz };
 }
 
 export async function buildGitCtx(env: Env, p: Principal, repo: Repo, level: Level): Promise<GitCtx> {

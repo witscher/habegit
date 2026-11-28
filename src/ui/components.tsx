@@ -141,7 +141,7 @@ export function Layout({ title, user, nav, children, publicMode, head }: LayoutP
       <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <title>{title} · githab</title>
+        <title>{title} · habeGit</title>
         <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
         <link rel="stylesheet" href="/static/app.css" />
         <link rel="stylesheet" href="/static/vendor/hl-light.css" media="(prefers-color-scheme: light)" />
@@ -153,7 +153,7 @@ export function Layout({ title, user, nav, children, publicMode, head }: LayoutP
           <div class="inner">
             <a class="logo" href={publicMode ? "/p" : "/"}>
               {LOGO}
-              <span>githab</span>
+              <span>habeGit</span>
             </a>
             {publicMode ? (
               <nav class="topnav">
@@ -238,7 +238,7 @@ export function Layout({ title, user, nav, children, publicMode, head }: LayoutP
         </header>
         {children}
         <footer class="footer">
-          <span>githab — git hosting on Cloudflare</span>
+          <span>habeGit — git hosting on Cloudflare</span>
           <span class="right">Workers · Durable Objects · D1 · R2</span>
         </footer>
         <div class="finder" id="finder">
