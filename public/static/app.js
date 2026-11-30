@@ -98,6 +98,20 @@
 
   // ---------------------------------------------------------------- generic behaviours
   document.addEventListener("click", async (e) => {
+    // prompt cards: tabs switch the visible prompt and what the Copy button copies
+    const tab = e.target.closest("[data-prompts] [data-prompt]");
+    if (tab) {
+      const card = tab.closest("[data-prompts]");
+      card.querySelectorAll("[data-prompt]").forEach((t) => {
+        t.classList.toggle("on", t === tab);
+        t.setAttribute("aria-selected", t === tab ? "true" : "false");
+      });
+      card.querySelectorAll("[data-prompt-body]").forEach((b) => (b.hidden = b.dataset.promptBody !== tab.dataset.prompt));
+      const body = card.querySelector(`[data-prompt-body="${tab.dataset.prompt}"]`);
+      const btn = card.querySelector("[data-prompt-copy]");
+      if (body && btn) btn.dataset.copy = body.textContent;
+      return;
+    }
     const copy = e.target.closest("[data-copy]");
     if (copy) {
       e.preventDefault();

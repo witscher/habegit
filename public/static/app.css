@@ -224,6 +224,11 @@ table.simple{display:block;overflow-x:auto}table.simple th,table.simple td{paddi
 .as-body{margin:0;padding:14px 16px;font:13px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--fg);user-select:all;-webkit-user-select:all}
 .as-foot{padding:8px 14px 10px;border-top:1px dashed var(--border2)}.as-foot code{font-size:11.5px;overflow-wrap:anywhere}
 .land-prompt .agent-snippet{max-width:680px;margin:0 auto}
+.as-tabs{display:flex;flex-wrap:wrap;gap:4px;padding:8px 10px 0;background:var(--bg2);border-bottom:1px solid var(--border)}
+.as-tabs button{border:0;background:none;color:var(--fg2);font:inherit;font-size:12.5px;font-weight:500;padding:5px 9px 7px;border-bottom:2px solid transparent;cursor:pointer;margin-bottom:-1px}
+.as-tabs button:hover{color:var(--fg)}.as-tabs button.on{color:var(--fg);border-bottom-color:var(--accent)}
+.prompt-card.compact .as-head{padding:6px 6px 6px 10px;font-size:12.5px}.prompt-card.compact .as-body{padding:10px 12px;font-size:12px;line-height:1.55;max-height:260px;overflow:auto}
+.prompt-card [hidden]{display:none}
 .agent-prompt{display:flex;align-items:center;gap:8px;background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:10px 10px 10px 16px;box-shadow:var(--shadow)}
 .agent-prompt code{flex:1;min-width:0;font-size:14px;color:var(--fg);overflow-wrap:anywhere}
 .agent-prompt.compact{box-shadow:none;padding:6px 6px 6px 10px;border-radius:8px}.agent-prompt.compact code{font-size:12px}

@@ -6,6 +6,7 @@ import { repoStub, HttpError, personFor, emit } from "../lib/services";
 import { parseJsonArray, getBranchRules } from "../lib/db";
 import { matchesAny } from "../git/util";
 import { Icon, Time, Markdown, Avatar, timeAgo } from "./components";
+import { PromptCard, repoPrompts, emptyRepoPrompt } from "./prompts";
 import { type RV, repoView, RepoPage, getRefs, splitRefPath, pathAfter, encPath, shortSha, DiffView, DiffSummary, redirect, EmptyState } from "./common";
 
 function humanSize(n: number) {
@@ -260,6 +261,10 @@ async function treeView(v: RV, ref: string, oid: string, path: string) {
               </button>
             </div>
           </div>
+          <div class="sect">
+            <h3>Agent prompts</h3>
+            <PromptCard prompts={repoPrompts(v)} title="Copy into your coding agent" compact />
+          </div>
           {v.rc.repo.visibility === "public" && v.user ? (
             <div class="sect">
               <h3>Public</h3>
@@ -277,6 +282,12 @@ function EmptyRepo({ v }: { v: RV }) {
   const url = cloneUrls(v).https;
   const b = v.rc.repo.default_branch;
   return (
+    <>
+    {v.canWrite ? (
+      <div class="mb16">
+        <PromptCard prompts={[emptyRepoPrompt(v)]} title="Let your coding agent push a project here — copy this into it" />
+      </div>
+    ) : null}
     <div class="box">
       <div class="box-head">
         <strong>Quick setup</strong>
@@ -313,6 +324,7 @@ git push origin --tags`}</pre>
         ) : null}
       </div>
     </div>
+    </>
   );
 }
 

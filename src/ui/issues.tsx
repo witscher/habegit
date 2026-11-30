@@ -7,6 +7,7 @@ import { HttpError } from "../lib/services";
 import type { Issue, Milestone, Comment, User } from "../lib/db";
 import { Icon, Time, Markdown, Avatar, LabelPill, MarkdownEditor, Layout, Flash } from "./components";
 import { type RV, repoView, RepoPage, redirect, EmptyState, flashFrom } from "./common";
+import { PromptCard, issuePrompt } from "./prompts";
 
 export const STATUS_COLORS: Record<string, string> = { backlog: "#8b949e", todo: "#0969da", in_progress: "#bf8700", in_review: "#8250df", done: "#1a7f37" };
 const statusLabel = (k: string) => S.STATUSES.find((s) => s.key === k)?.label ?? k;
@@ -592,6 +593,11 @@ async function issuePage(v: RV, number: number) {
               </div>
             </>
           )}
+          {v.canWrite && issue.state === "open" ? (
+            <div class="side-sect">
+              <PromptCard prompts={[issuePrompt(v, issue)]} title="Hand this issue to your agent" compact />
+            </div>
+          ) : null}
           <div class="side-sect small muted">
             Reference this issue in commits with <code>fixes #{issue.number}</code> to close it automatically.
           </div>
