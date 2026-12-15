@@ -16,8 +16,14 @@ export const ui = new Hono<AppEnv>();
 
 /** Only same-site paths are allowed as a post-login target. */
 export function safeNext(v: string | undefined | null): string {
-  if (!v || !v.startsWith("/") || v.startsWith("//") || v.startsWith("/\\")) return "/";
-  return v;
+  if (!v || !v.startsWith("/") || /[\x00-\x20\x7f\\]/.test(v)) return "/";
+  try {
+    const u = new URL(v, "https://same.invalid");
+    if (u.origin !== "https://same.invalid") return "/";
+    return u.pathname + u.search + u.hash;
+  } catch {
+    return "/";
+  }
 }
 
 const isLoginPath = (path: string) => path === "/login" || path.startsWith("/login/");
@@ -63,13 +69,15 @@ ui.onError(async (err, c) => {
 
 // Old read-only URLs (/p/...) now live at the normal paths, which work for everyone.
 ui.get("/p", (c) => c.redirect("/explore", 301));
-ui.get("/p/*", (c) => c.redirect((c.req.path.slice(2) || "/") + (new URL(c.req.url).search || ""), 301));
+ui.get("/p/*", (c) => c.redirect(safeNext((c.req.path.slice(2) || "/") + (new URL(c.req.url).search || "")), 301));
 
 // Everyone can read: anonymous visitors see public repositories, and every page or action that needs an
 // account answers 401 (GET → redirect to /login). Signed-in browsers carry the Cloudflare Access cookie,
 // which is verified on every path; only /login itself is protected by Access.
 ui.use("*", async (c, next) => {
   const p = await principal(c);
+  // tokens are for git, the REST API and MCP; their scope and repo limits are not modelled in the web UI
+  if (p.via === "token") throw new HttpError(403, "Access tokens work with git, the REST API (/api/v1) and MCP (/mcp), not with the web UI.");
   if (p.user) checkCsrf(c, p);
   await next();
 });

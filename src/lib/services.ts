@@ -16,7 +16,7 @@ import {
 import { type Principal, type Level, atLeast, hiddenPatterns, RESERVED } from "./auth";
 import { uuid } from "./crypto";
 import type { Person } from "../git/objects";
-import { matchesAny } from "../git/util";
+import { matchesAny, validBranchName } from "../git/util";
 
 export class HttpError extends Error {
   constructor(public status: number, message: string) {
@@ -33,6 +33,17 @@ export function personFor(user: User | null, fallback = "habegit"): Person {
   const off = -d.getTimezoneOffset();
   const tz = (off >= 0 ? "+" : "-") + String(Math.floor(Math.abs(off) / 60)).padStart(2, "0") + String(Math.abs(off) % 60).padStart(2, "0");
   return { name: user?.display_name || user?.username || fallback, email: user?.email || `${user?.username ?? fallback}@users.habegit`, time: Math.floor(Date.now() / 1000), tz };
+}
+
+/**
+ * Same rules as a git push for writes that do not go through git (web editor, REST/MCP commit_files,
+ * branch creation): a valid branch name, and no direct commits to a branch whose protection requires a
+ * merge request unless the caller is a repository admin.
+ */
+export async function assertDirectCommit(env: Env, repo: Repo, level: Level, branch: string) {
+  if (!validBranchName(branch)) throw new HttpError(400, "Invalid branch name");
+  const rule = (await getBranchRules(env, repo.id)).find((r) => matchesAny("refs/heads/" + branch, [r.pattern]));
+  if (rule?.require_mr && !atLeast(level, "admin")) throw new HttpError(403, `protected branch '${branch}': changes must go through a merge request`);
 }
 
 export async function buildGitCtx(env: Env, p: Principal, repo: Repo, level: Level): Promise<GitCtx> {
@@ -433,15 +444,15 @@ export async function addComment(
   return (await env.DB.prepare("SELECT c.*, u.username AS author_name FROM comments c LEFT JOIN users u ON u.id = c.author_id WHERE c.id = ?").bind(row!.id).first<Comment>())!;
 }
 
-export async function editComment(env: Env, actor: User, id: number, body: string, isAdmin: boolean) {
-  const c = await env.DB.prepare("SELECT * FROM comments WHERE id = ?").bind(id).first<Comment>();
+export async function editComment(env: Env, actor: User, repoId: string, id: number, body: string, isAdmin: boolean) {
+  const c = await env.DB.prepare("SELECT * FROM comments WHERE id = ? AND repo_id = ?").bind(id, repoId).first<Comment>();
   if (!c) throw new HttpError(404, "comment not found");
   if (c.author_id !== actor.id && !isAdmin) throw new HttpError(403, "not your comment");
   await env.DB.prepare("UPDATE comments SET body = ?, updated_at = ? WHERE id = ?").bind(body, now(), id).run();
 }
 
-export async function deleteComment(env: Env, actor: User, id: number, isAdmin: boolean) {
-  const c = await env.DB.prepare("SELECT * FROM comments WHERE id = ?").bind(id).first<Comment>();
+export async function deleteComment(env: Env, actor: User, repoId: string, id: number, isAdmin: boolean) {
+  const c = await env.DB.prepare("SELECT * FROM comments WHERE id = ? AND repo_id = ?").bind(id, repoId).first<Comment>();
   if (!c) throw new HttpError(404, "comment not found");
   if (c.author_id !== actor.id && !isAdmin) throw new HttpError(403, "not your comment");
   await env.DB.prepare("DELETE FROM comments WHERE id = ?").bind(id).run();
@@ -467,7 +478,7 @@ export async function upsertLabel(env: Env, repoId: string, input: { id?: number
 }
 
 export async function deleteLabel(env: Env, repoId: string, id: number) {
-  await env.DB.batch([env.DB.prepare("DELETE FROM issue_labels WHERE label_id = ?").bind(id), env.DB.prepare("DELETE FROM labels WHERE id = ? AND repo_id = ?").bind(id, repoId)]);
+  await env.DB.batch([env.DB.prepare("DELETE FROM issue_labels WHERE label_id IN (SELECT id FROM labels WHERE id = ? AND repo_id = ?)").bind(id, repoId), env.DB.prepare("DELETE FROM labels WHERE id = ? AND repo_id = ?").bind(id, repoId)]);
 }
 
 const MS_SELECT = `SELECT m.*, ro.username AS repo_owner, r.name AS repo_name,
@@ -507,7 +518,7 @@ export async function upsertMilestone(env: Env, repoId: string, input: { id?: nu
 }
 
 export async function deleteMilestone(env: Env, repoId: string, id: number) {
-  await env.DB.batch([env.DB.prepare("UPDATE issues SET milestone_id = NULL WHERE milestone_id = ?").bind(id), env.DB.prepare("DELETE FROM milestones WHERE id = ? AND repo_id = ?").bind(id, repoId)]);
+  await env.DB.batch([env.DB.prepare("UPDATE issues SET milestone_id = NULL WHERE milestone_id = ? AND repo_id = ?").bind(id, repoId), env.DB.prepare("DELETE FROM milestones WHERE id = ? AND repo_id = ?").bind(id, repoId)]);
 }
 
 export async function roadmapData(env: Env, repoIds: string[]) {
@@ -522,8 +533,9 @@ const MR_SELECT = `SELECT mr.*, au.username AS author_name, mb.username AS merge
   (SELECT COUNT(*) FROM comments c WHERE c.target_type = 'mr' AND c.target_id = mr.id AND c.kind = 'comment') AS comment_count
   FROM merge_requests mr LEFT JOIN users au ON au.id = mr.author_id LEFT JOIN users mb ON mb.id = mr.merged_by`;
 
-export function mrHidden(mr: { source_branch: string }, hidden: string[]) {
-  return hidden.length > 0 && matchesAny("refs/heads/" + mr.source_branch, hidden);
+/** A merge request from or into a hidden branch is hidden as a whole. */
+export function mrHidden(mr: { source_branch: string; target_branch: string }, hidden: string[]) {
+  return hidden.length > 0 && (matchesAny("refs/heads/" + mr.source_branch, hidden) || matchesAny("refs/heads/" + mr.target_branch, hidden));
 }
 
 export async function listMRs(env: Env, repoId: string, state: "open" | "merged" | "closed" | "all" = "open", limit = 50, offset = 0, hidden: string[] = []) {
@@ -532,7 +544,7 @@ export async function listMRs(env: Env, repoId: string, state: "open" | "merged"
     .bind(repoId, ...(state === "all" ? [] : [state]), limit, offset)
     .all<MergeRequest>();
   if (hidden.length) {
-    const all = await env.DB.prepare("SELECT state, source_branch FROM merge_requests WHERE repo_id = ?").bind(repoId).all<{ state: string; source_branch: string }>();
+    const all = await env.DB.prepare("SELECT state, source_branch, target_branch FROM merge_requests WHERE repo_id = ?").bind(repoId).all<{ state: string; source_branch: string; target_branch: string }>();
     const counts: Record<string, number> = {};
     for (const m of all.results) if (!mrHidden(m, hidden)) counts[m.state] = (counts[m.state] ?? 0) + 1;
     return { mrs: r.results.filter((m) => !mrHidden(m, hidden)), counts };
@@ -588,6 +600,12 @@ export async function updateMR(
   const mr = await getMR(env, repo.id, number);
   if (!mr) throw new HttpError(404, "merge request not found");
   if (mr.state === "merged" && input.state) throw new HttpError(400, "merge request is already merged");
+  // "merged" is only ever set by actually merging
+  if (input.state !== undefined && input.state !== "open" && input.state !== "closed") throw new HttpError(400, "state must be 'open' or 'closed' (use merge to merge)");
+  if (input.target !== undefined && input.target !== mr.target_branch) {
+    if (input.target === mr.source_branch) throw new HttpError(400, "target branch must differ from the source branch");
+    if (!(await repoStub(env, repo).rpcResolve("refs/heads/" + input.target, []))) throw new HttpError(400, `target branch '${input.target}' not found`);
+  }
   const sets: string[] = [];
   const binds: unknown[] = [];
   if (input.title !== undefined && input.title.trim()) {
@@ -656,6 +674,7 @@ export async function mergeMR(
     opts.method === "squash"
       ? `${mr.title} (!${mr.number})\n\n${mr.body}`.trim()
       : `Merge branch '${mr.source_branch}' into '${mr.target_branch}'\n\n${mr.title}\n\nSee merge request !${mr.number}`;
+  const before = await stub.rpcResolve("refs/heads/" + mr.target_branch, []);
   let result;
   try {
     result = await stub.rpcMerge({ targetRef: "refs/heads/" + mr.target_branch, source: src, method: opts.method, message: opts.message?.trim() || defaultMsg, author: personFor(actor) });
@@ -677,7 +696,7 @@ export async function mergeMR(
     }
   }
   emit(env, waitUntil, { kind: "merge_request", repoId: repo.id, actorId: actor.id, action: "merged", number });
-  emit(env, waitUntil, { kind: "push", repoId: repo.id, actorId: actor.id, updates: [{ ref: "refs/heads/" + mr.target_branch, old: "", new: result.oid }] });
+  emit(env, waitUntil, { kind: "push", repoId: repo.id, actorId: actor.id, updates: [{ ref: "refs/heads/" + mr.target_branch, old: before ?? "", new: result.oid, viaMerge: true }] });
   return result;
 }
 

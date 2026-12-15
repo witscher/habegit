@@ -33,7 +33,7 @@ export async function handleGitRequest(store: RepoStore, request: Request, ctx: 
   const protoV2 = /version=2/.test(request.headers.get("git-protocol") ?? "");
   if (path.endsWith("/info/refs")) {
     const service = url.searchParams.get("service");
-    if (service === "git-upload-pack") return protoV2 ? advertiseV2() : advertiseV0Upload(store, ctx);
+    if (service === "git-upload-pack") return protoV2 ? advertiseV2(ctx) : advertiseV0Upload(store, ctx);
     if (service === "git-receive-pack") {
       if (!ctx.canWrite) return new Response("forbidden", { status: 403 });
       return advertiseReceive(store, ctx);
@@ -53,14 +53,15 @@ export async function handleGitRequest(store: RepoStore, request: Request, ctx: 
 }
 
 // ------------------------------------------------------------------ advertisement
-function advertiseV2(): Response {
+function advertiseV2(ctx: GitCtx): Response {
   const body = concat([
     pkt("# service=git-upload-pack\n"),
     FLUSH,
     pkt("version 2\n"),
     pkt(AGENT + "\n"),
     pkt("ls-refs=unborn\n"),
-    pkt("fetch=shallow filter\n"),
+    // partial clones fetch blobs by oid later, which cannot be checked against hidden branches cheaply
+    pkt(ctx.hidden.length ? "fetch=shallow\n" : "fetch=shallow filter\n"),
     pkt("server-option\n"),
     pkt("object-format=sha1\n"),
     FLUSH,
@@ -101,7 +102,7 @@ async function advertiseV0Upload(store: RepoStore, ctx: GitCtx): Promise<Respons
     "include-tag",
     "allow-tip-sha1-in-want",
     "allow-reachable-sha1-in-want",
-    "filter",
+    ...(ctx.hidden.length ? [] : ["filter"]),
     `symref=HEAD:${head}`,
     "object-format=sha1",
     AGENT,
@@ -116,35 +117,55 @@ async function advertiseReceive(store: RepoStore, ctx: GitCtx): Promise<Response
   return gitResponse(concat([pkt("# service=git-receive-pack\n"), FLUSH, ...lines, FLUSH]), "application/x-git-receive-pack-advertisement");
 }
 
-// ------------------------------------------------------------------ want validation
-async function validateWants(store: RepoStore, ctx: GitCtx, wants: string[]): Promise<string | null> {
-  for (const w of wants) {
-    if (!isOid(w) || !store.objectMeta(w)) return `not our ref ${w}`;
-  }
-  if (!ctx.hidden.length) return null;
-  const visible = store.visibleRefs(ctx.hidden);
+// ------------------------------------------------------------------ visibility
+/**
+ * Returns a check for "may this caller name this object?": a visible ref tip (or its peeled target), or a
+ * commit reachable from one. With no hidden refs everything in the store is visible. Every oid a client
+ * sends (want, have, shallow, deepen-not) must pass it, or hidden branches leak through the protocol.
+ */
+async function visibilityCheck(store: RepoStore, ctx: GitCtx): Promise<(oid: string) => Promise<boolean>> {
+  if (!ctx.hidden.length) return async (oid) => isOid(oid) && !!store.objectMeta(oid);
   const tips = new Set<string>();
   const commitTips: string[] = [];
-  for (const r of visible) {
+  for (const r of store.visibleRefs(ctx.hidden)) {
     tips.add(r.oid);
     const p = await store.peel(r.oid);
     tips.add(p.oid);
     if (p.type === "commit") commitTips.push(p.oid);
   }
-  for (const w of wants) {
-    if (tips.has(w)) continue;
-    const m = store.objectMeta(w)!;
-    if (m.type !== "commit") return `not our ref ${w}`;
+  const cache = new Map<string, boolean>();
+  return async (oid) => {
+    if (!isOid(oid) || !store.objectMeta(oid)) return false;
+    if (tips.has(oid)) return true;
+    const hit = cache.get(oid);
+    if (hit !== undefined) return hit;
     let ok = false;
-    for (const t of commitTips) {
-      if (await store.isAncestor(w, t)) {
-        ok = true;
-        break;
+    if (store.objectMeta(oid)!.type === "commit") {
+      for (const t of commitTips) {
+        if (await store.isAncestor(oid, t)) {
+          ok = true;
+          break;
+        }
       }
     }
-    if (!ok) return `not our ref ${w}`;
-  }
+    cache.set(oid, ok);
+    return ok;
+  };
+}
+
+async function validateWants(visible: (oid: string) => Promise<boolean>, wants: string[]): Promise<string | null> {
+  for (const w of wants) if (!(await visible(w))) return `not our ref ${w}`;
   return null;
+}
+
+/** Drop haves and shallow lines the caller may not name (they would ACK or seed hidden history). */
+async function restrictClientOids(store: RepoStore, visible: (oid: string) => Promise<boolean>, f: FetchArgs) {
+  const haves: string[] = [];
+  for (const h of f.haves) if (store.objectMeta(h)?.type === "commit" && (await visible(h))) haves.push(h);
+  f.haves = haves;
+  const shallow = new Set<string>();
+  for (const s of f.shallow) if (await visible(s)) shallow.add(s);
+  f.shallow = shallow;
 }
 
 // ------------------------------------------------------------------ v2
@@ -274,11 +295,11 @@ function parseFetchArgs(args: string[]): FetchArgs {
   return f;
 }
 
-async function resolveDeepenNot(store: RepoStore, refs: string[]): Promise<string[]> {
+async function resolveDeepenNot(store: RepoStore, ctx: GitCtx, visible: (oid: string) => Promise<boolean>, refs: string[]): Promise<string[]> {
   const out: string[] = [];
   for (const r of refs) {
-    const c = await store.resolveCommit(r);
-    if (c) out.push(c);
+    const c = await store.resolveCommit(r, ctx.hidden);
+    if (c && (await visible(c))) out.push(c);
   }
   return out;
 }
@@ -311,19 +332,21 @@ function progressMsg(s: string): Uint8Array[] {
 async function fetchV2(store: RepoStore, ctx: GitCtx, args: string[]): Promise<Response> {
   const f = parseFetchArgs(args);
   // want-ref support
-  const visible = store.visibleRefs(ctx.hidden);
+  const visibleRefList = store.visibleRefs(ctx.hidden);
   const wantedRefs: string[] = [];
   for (const wr of f.wantRefs) {
-    const r = visible.find((x) => x.name === wr);
+    const r = visibleRefList.find((x) => x.name === wr);
     if (!r) return gitResponse(concat([pkt(`ERR unknown ref ${wr}\n`)]), "application/x-git-upload-pack-result");
     f.wants.push(r.oid);
     wantedRefs.push(`${r.oid} ${r.name}`);
   }
-  const err = await validateWants(store, ctx, f.wants);
+  const visible = await visibilityCheck(store, ctx);
+  const err = await validateWants(visible, f.wants);
   if (err) return gitResponse(concat([pkt(`ERR upload-pack: ${err}\n`)]), "application/x-git-upload-pack-result");
+  await restrictClientOids(store, visible, f);
+  if (ctx.hidden.length) f.filterBlobs = false;
 
-  const common: string[] = [];
-  for (const h of f.haves) if (store.objectMeta(h)?.type === "commit") common.push(h);
+  const common: string[] = [...f.haves];
   const head: Uint8Array[] = [];
   if (!f.done) {
     head.push(pkt("acknowledgments\n"));
@@ -344,10 +367,11 @@ async function fetchV2(store: RepoStore, ctx: GitCtx, args: string[]): Promise<R
     haves: common,
     depth,
     deepenSince: f.deepenSince,
-    deepenNot: await resolveDeepenNot(store, f.deepenNot),
+    deepenNot: await resolveDeepenNot(store, ctx, visible, f.deepenNot),
     clientShallow: f.shallow,
     includeTag: f.includeTag,
     filterBlobs: f.filterBlobs,
+    hidden: ctx.hidden,
   });
   if (deepening || f.shallow.size) {
     head.push(pkt("shallow-info\n"));
@@ -432,8 +456,11 @@ async function uploadPackV0(store: RepoStore, ctx: GitCtx, reader: StreamReader)
   const multiAck = caps.has("multi_ack_detailed");
   const noDone = caps.has("no-done");
 
-  const err = await validateWants(store, ctx, f.wants);
+  const visible = await visibilityCheck(store, ctx);
+  const err = await validateWants(visible, f.wants);
   if (err) return gitResponse(concat([pkt(`ERR upload-pack: ${err}\n`)]), "application/x-git-upload-pack-result");
+  await restrictClientOids(store, visible, f);
+  if (ctx.hidden.length) f.filterBlobs = false;
 
   const out: Uint8Array[] = [];
   const deepening = !!(f.depth || f.deepenSince || f.deepenNot.length);
@@ -445,13 +472,14 @@ async function uploadPackV0(store: RepoStore, ctx: GitCtx, reader: StreamReader)
       haves,
       depth,
       deepenSince: f.deepenSince,
-      deepenNot: await resolveDeepenNot(store, f.deepenNot),
+      deepenNot: await resolveDeepenNot(store, ctx, visible, f.deepenNot),
       clientShallow: f.shallow,
       includeTag: f.includeTag,
       filterBlobs: f.filterBlobs,
+      hidden: ctx.hidden,
     });
 
-  const common = f.haves.filter((h) => store.objectMeta(h)?.type === "commit");
+  const common = [...f.haves];
   let res: Awaited<ReturnType<typeof enumOpts>> | null = null;
   if (deepening) {
     res = await enumOpts(common);
@@ -501,7 +529,11 @@ async function receivePack(store: RepoStore, ctx: GitCtx, reader: StreamReader):
       line = line.slice(0, nul);
     }
     line = line.replace(/\n$/, "");
+    // a shallow client announces its boundary; that is not a ref command. If the pushed history really
+    // needs commits the server lacks, the connectivity check below rejects it.
+    if (line.startsWith("shallow ")) continue;
     const [o, n, ref] = line.split(" ");
+    if (!ref || !isOid(o) || !isOid(n)) continue;
     cmds.push({ old: o, new: n, ref });
   }
   const pushOptions: string[] = [];

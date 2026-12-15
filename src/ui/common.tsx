@@ -4,7 +4,7 @@ import type { C } from "../lib/ctx";
 import { principal, loadRepo, type RepoCtx } from "../lib/ctx";
 import type { User } from "../lib/db";
 import { atLeast } from "../lib/auth";
-import { repoStub, HttpError } from "../lib/services";
+import { repoStub, HttpError, mrHidden } from "../lib/services";
 import { Layout, RepoHeader, Flash, Icon } from "./components";
 import type { FileDiff } from "../git/ops";
 
@@ -64,7 +64,12 @@ export async function counts(v: RV) {
   )
     .bind(v.rc.repo.id, v.rc.repo.id)
     .first<{ issues: number; mrs: number }>();
-  return r ?? { issues: 0, mrs: 0 };
+  const res = r ?? { issues: 0, mrs: 0 };
+  if (v.rc.hidden.length) {
+    const open = await v.c.env.DB.prepare("SELECT source_branch, target_branch FROM merge_requests WHERE repo_id = ? AND state = 'open'").bind(v.rc.repo.id).all<{ source_branch: string; target_branch: string }>();
+    res.mrs = open.results.filter((m) => !mrHidden(m, v.rc.hidden)).length;
+  }
+  return res;
 }
 
 export async function RepoPage(v: RV, tab: string, title: string, body: Child, opts: { wide?: boolean } = {}) {
@@ -86,7 +91,16 @@ export async function getRefs(v: RV) {
 
 /** Split "<ref>/<path>" where ref may contain slashes. */
 export async function splitRefPath(v: RV, rest: string): Promise<{ ref: string; path: string; oid: string } | null> {
-  const parts = rest.split("/").filter((x) => x !== "");
+  const parts = rest
+    .split("/")
+    .filter((x) => x !== "")
+    .map((s) => {
+      try {
+        return decodeURIComponent(s);
+      } catch {
+        return s;
+      }
+    });
   if (!parts.length) return null;
   const refs = await getRefs(v);
   const names = new Set([...refs.branches.map((b) => b.name), ...refs.tags.map((t) => t.name)]);
@@ -105,7 +119,7 @@ export async function splitRefPath(v: RV, rest: string): Promise<{ ref: string; 
   }
   const oid = await repoStub(v.c.env, v.rc.repo).rpcResolve(ref, v.rc.hidden);
   if (!oid) return null;
-  return { ref, path: parts.slice(i).map(decodeURIComponent).join("/"), oid };
+  return { ref, path: parts.slice(i).join("/"), oid };
 }
 
 export function pathAfter(c: C, marker: string): string {

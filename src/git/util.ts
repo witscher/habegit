@@ -127,3 +127,8 @@ export class MaxHeap<T> {
     return top;
   }
 }
+
+/** Branch names habeGit accepts everywhere (push, API, web editor): safe characters, no "..", no ".lock", no leading "-" or "/". */
+export function validBranchName(name: string): boolean {
+  return /^[A-Za-z0-9._\/-]+$/.test(name) && !name.includes("..") && !name.includes("//") && !name.startsWith("/") && !name.startsWith("-") && !name.endsWith("/") && !name.endsWith(".lock") && !name.endsWith(".");
+}

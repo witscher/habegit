@@ -25,6 +25,8 @@ export interface RefUpdate {
   ref: string;
   old: string;
   new: string;
+  /** set by merges done in habeGit, which log their own activity */
+  viaMerge?: boolean;
 }
 
 /** Context passed from the Worker to the repository Durable Object for git protocol requests. */

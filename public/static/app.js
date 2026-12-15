@@ -133,9 +133,14 @@
         } catch {}
         ta.parentNode.removeChild(ta);
       }
-      const old = copy.innerHTML;
+      // keep the original label across quick repeated clicks
+      if (copy._orig === undefined) copy._orig = copy.innerHTML;
+      clearTimeout(copy._t);
       copy.innerHTML = ok ? (copy.dataset.copied ? "✓ " + esc(copy.dataset.copied) : "✓") : "Select and copy";
-      setTimeout(() => (copy.innerHTML = old), 1500);
+      copy._t = setTimeout(() => {
+        copy.innerHTML = copy._orig;
+        copy._orig = undefined;
+      }, 1500);
       return;
     }
     const tog = e.target.closest("[data-toggle]");
@@ -351,15 +356,26 @@
   const board = $("[data-board]");
   if (board && board.dataset.board) {
     let dragged = null;
+    let origin = null;
+    let dropped = false;
     board.addEventListener("dragstart", (e) => {
       const card = e.target.closest(".card");
       if (!card) return;
       dragged = card;
+      origin = { parent: card.parentNode, next: card.nextSibling };
+      dropped = false;
       card.classList.add("dragging");
       e.dataTransfer.effectAllowed = "move";
     });
     board.addEventListener("dragend", () => {
-      dragged?.classList.remove("dragging");
+      if (dragged) {
+        dragged.classList.remove("dragging");
+        // drag cancelled (Esc, dropped outside): put the card back where it was
+        if (!dropped && origin) origin.parent.insertBefore(dragged, origin.next);
+      }
+      // forget the card, so a later drag of a file or link cannot move it
+      dragged = null;
+      origin = null;
       $$(".bcol-body.over", board).forEach((c) => c.classList.remove("over"));
     });
     $$(".bcol-body", board).forEach((col) => {
@@ -377,7 +393,10 @@
       col.addEventListener("drop", (e) => {
         e.preventDefault();
         col.classList.remove("over");
-        if (dragged) persistMove(dragged, col);
+        if (dragged) {
+          dropped = true;
+          persistMove(dragged, col);
+        }
       });
     });
     // persist a card's new column + position (after it was placed in the DOM)

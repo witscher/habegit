@@ -5,14 +5,14 @@
   },
   "metadata": {
     "description": "Claude Code plugin for habeGit — the self-hosted git forge on Cloudflare",
-    "version": "2.0.0"
+    "version": "2.0.1"
   },
   "plugins": [
     {
       "name": "habegit",
       "source": "./plugins/habegit",
       "description": "Work with habeGit repositories from Claude Code (local and cloud sessions): browser sign-in, git credentials, automatic clones, MCP tools for repositories, issues, board, roadmap and merge requests, and a habegit CLI.",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "category": "development",
       "keywords": ["git", "forge", "issues", "merge-requests", "cloudflare"]
     }

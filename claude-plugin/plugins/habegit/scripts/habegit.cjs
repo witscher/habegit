@@ -1,6 +1,6 @@
 // habegit CLI — talks to the habegit REST API. Zero dependencies (Node 18+).
 "use strict";
-const { execSync } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -32,15 +32,16 @@ function writePrivate(file, content) {
 function installToken(tok) {
   writePrivate(TOKEN_FILE, tok + "\n");
   writePrivate(GIT_INCLUDE, `[http "${URL_}/"]\n\textraHeader = X-Habegit-Token: ${tok}\n`);
-  const includes = sh("git config --global --get-all include.path").split("\n");
-  if (!includes.includes(GIT_INCLUDE)) execSync(`git config --global --add include.path "${GIT_INCLUDE}"`);
+  const includes = git(["config", "--global", "--get-all", "include.path"]).split("\n");
+  if (!includes.includes(GIT_INCLUDE)) execFileSync("git", ["config", "--global", "--add", "include.path", GIT_INCLUDE]);
 }
 
 function openBrowser(link) {
   if (process.env.CLAUDE_CODE_REMOTE === "true" || process.env.SSH_CONNECTION) return false;
-  const cmd = process.platform === "darwin" ? "open" : process.platform === "win32" ? 'cmd /c start ""' : "xdg-open";
+  if (!/^https?:\/\/[^\s"'<>^&|]+$/.test(link)) return false;
+  const [cmd, args] = process.platform === "darwin" ? ["open", [link]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", link]] : ["xdg-open", [link]];
   try {
-    execSync(`${cmd} "${link}"`, { stdio: "ignore" });
+    execFileSync(cmd, args, { stdio: "ignore" });
     return true;
   } catch {
     return false;
@@ -127,9 +128,10 @@ async function api(method, p, body) {
   return data;
 }
 
-function sh(cmd) {
+/** Run git without a shell (arguments such as branch names are passed as they are). */
+function git(args) {
   try {
-    return execSync(cmd, { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+    return execFileSync("git", args, { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
   } catch {
     return "";
   }
@@ -137,7 +139,7 @@ function sh(cmd) {
 
 function currentRepo(opt) {
   if (opt.repo) return opt.repo;
-  const origin = sh("git remote get-url origin");
+  const origin = git(["remote", "get-url", "origin"]);
   const m = new RegExp(`${HOST.replace(/\./g, "\\.")}/git/([^/]+/[^/]+?)(?:\\.git)?$`).exec(origin);
   if (m) return m[1];
   throw new Error("Not inside a habegit clone — pass --repo owner/name");
@@ -216,7 +218,7 @@ async function main() {
         }
       }
       for (const f of [TOKEN_FILE, GIT_INCLUDE, PENDING_FILE]) fs.rmSync(f, { force: true });
-      sh(`git config --global --unset-all include.path "${GIT_INCLUDE.replace(/[.]/g, "\\\\.")}"`);
+      git(["config", "--global", "--unset-all", "include.path", GIT_INCLUDE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")]);
       return out("Signed out: removed ~/.config/habegit/{token,gitconfig} and the git include.");
     }
     case "status": {
@@ -237,8 +239,8 @@ async function main() {
           lines.push(`user     token rejected: ${e.message}`);
         }
       }
-      const inc = sh("git config --global --get-all include.path").split("\n").includes(GIT_INCLUDE);
-      const hdr = sh(`git config --global --get-urlmatch http.extraHeader ${URL_}/git/x/y.git`);
+      const inc = git(["config", "--global", "--get-all", "include.path"]).split("\n").includes(GIT_INCLUDE);
+      const hdr = git(["config", "--global", "--get-urlmatch", "http.extraHeader", `${URL_}/git/x/y.git`]);
       lines.push(`git      ${inc ? "include " + GIT_INCLUDE : hdr ? "extraHeader set" : "not configured (private repos/branches need it)"}`);
       return out(lines.join("\n"));
     }
@@ -255,14 +257,15 @@ async function main() {
     case "clone": {
       if (!pos[0]) throw new Error("usage: habegit clone owner/name [dir]");
       const dir = pos[1] || pos[0].split("/")[1];
-      const t = sh("git config --global --get-all include.path").split("\n").includes(GIT_INCLUDE) ? "" : token();
+      const t = git(["config", "--global", "--get-all", "include.path"]).split("\n").includes(GIT_INCLUDE) ? "" : token();
       const helper = path.join(__dirname, "git-credential-habegit.sh");
-      const cfg = t ? `-c credential.${URL_}.helper= -c credential.${URL_}.helper='!"${helper}"' -c http.proactiveAuth=basic` : "";
-      execSync(`git ${cfg} clone ${URL_}/git/${pos[0]}.git "${dir}"`, { stdio: "inherit" });
+      if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(pos[0]) || dir.startsWith("-")) throw new Error("usage: habegit clone owner/name [dir]");
+      const cfg = t ? ["-c", `credential.${URL_}.helper=`, "-c", `credential.${URL_}.helper=!"${helper}"`, "-c", "http.proactiveAuth=basic"] : [];
+      execFileSync("git", [...cfg, "clone", `${URL_}/git/${pos[0]}.git`, dir], { stdio: "inherit" });
       if (t) {
-        execSync(`git -C "${dir}" config credential.${URL_}.helper '!"${helper}"'`);
+        execFileSync("git", ["-C", dir, "config", `credential.${URL_}.helper`, `!"${helper}"`]);
         // send credentials up front so private branches of public repos are visible (git >= 2.46)
-        execSync(`git -C "${dir}" config http.proactiveAuth basic`);
+        execFileSync("git", ["-C", dir, "config", "http.proactiveAuth", "basic"]);
       }
       return;
     }
@@ -333,11 +336,12 @@ async function main() {
       }
       const n = pos[1];
       if (sub === "create") {
-        const source = opt.source || sh("git rev-parse --abbrev-ref HEAD");
+        const source = opt.source || git(["rev-parse", "--abbrev-ref", "HEAD"]);
         if (!source || source === "HEAD") throw new Error("cannot determine the current branch; pass --source");
-        if (!opt.source && !opt["no-push"]) execSync(`git push -u origin ${source}`, { stdio: "inherit" });
+        if (source.startsWith("-")) throw new Error(`invalid branch name: ${source}`);
+        if (!opt.source && !opt["no-push"]) execFileSync("git", ["push", "-u", "origin", source], { stdio: "inherit" });
         let title = opt.title;
-        if (!title) title = sh(`git log -1 --format=%s ${source}`) || source;
+        if (!title) title = git(["log", "-1", "--format=%s", source, "--"]) || source;
         const r = await api("POST", `/repos/${repo()}/merge_requests`, { source_branch: source, target_branch: opt.target, title, body: opt.body, draft: !!opt.draft });
         return json ? out(r) : out(`created !${r.number}: ${r.web_url}`);
       }

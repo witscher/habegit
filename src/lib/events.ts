@@ -53,7 +53,8 @@ async function onPush(env: Env, repo: Repo, actor: User | null, updates: RefUpda
     const created = u.old === ZERO_OID;
     const base = u.old && !created ? u.old : branch !== repo.default_branch ? repo.default_branch : null;
     const commits = deleted ? [] : await stub.rpcCommitsBetween(base, u.new, 50);
-    if (u.old !== "") {
+    const quiet = u.viaMerge || u.old === ""; // merges in habeGit log their own activity
+    if (!quiet) {
       await logActivity(env, repo.id, actor?.id ?? null, deleted ? "branch.delete" : created ? "branch.create" : "push", {
         branch,
         before: u.old,
@@ -81,8 +82,11 @@ async function onPush(env: Env, repo: Repo, actor: User | null, updates: RefUpda
     if (!deleted) {
       const tgtMRs = (await env.DB.prepare("SELECT * FROM merge_requests WHERE repo_id = ? AND target_branch = ? AND state = 'open'").bind(repo.id, branch).all<{ id: number; number: number; source_branch: string; title: string; body: string }>()).results;
       for (const mr of tgtMRs) {
+        if (mr.source_branch === branch) continue;
         const src = await stub.rpcResolve("refs/heads/" + mr.source_branch, []);
         if (!src) continue;
+        // only a push that brings the source in counts; a source already contained before (empty MR) does not
+        if (u.old && u.old !== ZERO_OID && (src === u.old || (await stub.rpcIsAncestor(src, u.old)))) continue;
         if (await stub.rpcIsAncestor(src, u.new)) {
           await env.DB.prepare("UPDATE merge_requests SET state = 'merged', merged_by = ?, merge_commit = ?, merged_at = ?, head_oid = ?, updated_at = ? WHERE id = ?")
             .bind(actor?.id ?? null, u.new, now(), src, now(), mr.id)
@@ -92,7 +96,7 @@ async function onPush(env: Env, repo: Repo, actor: User | null, updates: RefUpda
         }
       }
     }
-    if (u.old !== "") await deliver(env, repo, actor, "push", { ref: u.ref, before: u.old, after: u.new, deleted, created: u.old === ZERO_OID, commits });
+    if (!quiet) await deliver(env, repo, actor, "push", { ref: u.ref, before: u.old, after: u.new, deleted, created: u.old === ZERO_OID, commits });
   }
   if (repo.mirror_url) await runMirror(env, repo);
 }

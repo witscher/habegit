@@ -444,6 +444,7 @@ export class RepoStore extends DurableObject<Env> {
     filterBlobs?: boolean;
     verifyOnly?: boolean;
     deepenRelative?: boolean;
+    hidden?: string[];
   }): Promise<{ objects: { oid: string; type: ObjType }[]; shallow: string[]; unshallow: string[] }> {
     if (opts.depth || opts.deepenSince || opts.deepenNot?.length) return this.enumerateShallow(opts);
     const out: { oid: string; type: ObjType }[] = [];
@@ -485,7 +486,11 @@ export class RepoStore extends DurableObject<Env> {
     const queuedInteresting = new Set<string>();
     const qpush = async (oid: string, unint: boolean, depth: number) => {
       const info = await this.commitInfo(oid);
-      if (!info) return;
+      if (!info) {
+        // receive-pack connectivity check: new history must be complete (no shallow or broken pushes)
+        if (opts.verifyOnly && !unint) throw new GitError("missing object " + oid);
+        return;
+      }
       const f = flags.get(oid);
       if (f !== undefined) {
         if (unint && !(f & UNINT)) {
@@ -566,22 +571,7 @@ export class RepoStore extends DurableObject<Env> {
     for (const t of extraTrees) await this.addTreeObjects(t, uninteresting, added, out, !!opts.filterBlobs);
     for (const b of extraBlobs) add(b, "blob");
 
-    if (opts.includeTag) {
-      for (const r of this.listRefs()) {
-        if (!r.name.startsWith("refs/tags/")) continue;
-        if (added.has(r.oid)) continue;
-        if (this.objectMeta(r.oid)?.type !== "tag") continue;
-        const peeled = await this.peel(r.oid);
-        if (added.has(peeled.oid)) {
-          // add the tag chain
-          let cur = r.oid;
-          while (this.objectMeta(cur)?.type === "tag") {
-            add(cur, "tag");
-            cur = parseTag(await this.getTyped(cur, "tag")).object;
-          }
-        }
-      }
-    }
+    if (opts.includeTag) await this.addIncludedTags(opts.hidden ?? [], added, out);
 
     const unshallow: string[] = [];
     if (clientShallow.size) {
@@ -605,6 +595,7 @@ export class RepoStore extends DurableObject<Env> {
     includeTag?: boolean;
     filterBlobs?: boolean;
     deepenRelative?: boolean;
+    hidden?: string[];
   }) {
     const clientShallow = opts.clientShallow ?? new Set<string>();
     const out: { oid: string; type: ObjType }[] = [];
@@ -722,7 +713,25 @@ export class RepoStore extends DurableObject<Env> {
     for (const s of clientShallow) if (D.has(s) && !shallow.has(s)) unshallow.push(s);
     // the client already treats its own shallow commits as shallow
     const newShallow = [...shallow].filter((s) => !clientShallow.has(s) || unshallow.includes(s) === false);
+    if (opts.includeTag) await this.addIncludedTags(opts.hidden ?? [], added, out);
     return { objects: out, shallow: newShallow.filter((s) => !clientShallow.has(s)), unshallow };
+  }
+
+  /** include-tag: annotated tags (visible ones only) whose target is already in the pack. */
+  private async addIncludedTags(hidden: string[], added: Set<string>, out: { oid: string; type: ObjType }[]) {
+    for (const r of this.visibleRefs(hidden)) {
+      if (!r.name.startsWith("refs/tags/")) continue;
+      if (added.has(r.oid)) continue;
+      if (this.objectMeta(r.oid)?.type !== "tag") continue;
+      const peeled = await this.peel(r.oid);
+      if (!added.has(peeled.oid)) continue;
+      let cur = r.oid;
+      while (this.objectMeta(cur)?.type === "tag" && !added.has(cur)) {
+        added.add(cur);
+        out.push({ oid: cur, type: "tag" });
+        cur = parseTag(await this.getTyped(cur, "tag")).object;
+      }
+    }
   }
 
   private async addTreeObjects(tree: string, unint: Set<string>, added: Set<string>, out: { oid: string; type: ObjType }[], filterBlobs: boolean) {

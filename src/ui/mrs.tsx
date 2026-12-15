@@ -160,7 +160,7 @@ async function newMrPage(v: RV) {
 
 async function mrPage(v: RV, number: number) {
   const mr = await S.getMR(v.c.env, v.rc.repo.id, number);
-  if (!mr || S.mrHidden(mr, v.rc.hidden) || (v.rc.hidden.length && S.mrHidden({ source_branch: mr.target_branch }, v.rc.hidden))) throw new HttpError(404, "Merge request not found");
+  if (!mr || S.mrHidden(mr, v.rc.hidden)) throw new HttpError(404, "Merge request not found");
   const tab = v.c.req.query("tab") ?? "conversation";
   const stub = repoStub(v.c.env, v.rc.repo);
   const src = await stub.rpcResolve("refs/heads/" + mr.source_branch, v.rc.hidden);
@@ -474,7 +474,7 @@ export function registerMrRoutes(app: Hono<AppEnv>, prefix: string, publicMode: 
     if (!v.user) throw new HttpError(401, "Sign in");
     const n = parseInt(c.req.param("n"), 10);
     const mr = await S.getMR(c.env, v.rc.repo.id, n);
-    if (!mr) throw new HttpError(404, "Merge request not found");
+    if (!mr || S.mrHidden(mr, v.rc.hidden)) throw new HttpError(404, "Merge request not found");
     const f = await c.req.formData();
     const text = String(f.get("body") ?? "").trim();
     const path = f.get("path") ? String(f.get("path")) : null;

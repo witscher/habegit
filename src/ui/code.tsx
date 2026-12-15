@@ -2,7 +2,7 @@
 import type { Hono } from "hono";
 import type { AppEnv, C } from "../lib/ctx";
 import { waitUntil } from "../lib/ctx";
-import { repoStub, HttpError, personFor, emit } from "../lib/services";
+import { repoStub, HttpError, personFor, emit, assertDirectCommit } from "../lib/services";
 import { parseJsonArray, getBranchRules } from "../lib/db";
 import { matchesAny } from "../git/util";
 import { Icon, Time, Markdown, Avatar, timeAgo } from "./components";
@@ -586,6 +586,7 @@ async function editorSubmit(v: RV, mode: "edit" | "new" | "delete" | "upload", r
   const defaultMsg = mode === "edit" ? `Update ${target.split("/").pop()}` : mode === "delete" ? `Delete ${path.split("/").pop()}` : mode === "upload" ? "Add files via upload" : `Create ${target.split("/").pop()}`;
   const message = (String(form.get("message") || "").trim() || defaultMsg) + (String(form.get("description") || "").trim() ? "\n\n" + String(form.get("description")).trim() : "");
   const newBranch = form.get("target") === "new" ? String(form.get("new_branch") || "").trim() || `${v.user!.username}-patch-${Date.now() % 10000}` : null;
+  await assertDirectCommit(v.c.env, v.rc.repo, v.rc.level, newBranch ?? ref);
   try {
     const r = await stub.rpcCommitFiles({
       branch: newBranch ?? ref,
@@ -1052,7 +1053,11 @@ export function registerCodeRoutes(app: Hono<AppEnv>, prefix: string, publicMode
     const v = await repoView(c, false, "write");
     const f = await c.req.formData();
     const name = String(f.get("name") ?? "").trim();
-    if (!/^[A-Za-z0-9._\/-]+$/.test(name) || name.includes("..")) return redirect(c, `${v.base}/branches`, { err: "Invalid branch name" });
+    try {
+      await assertDirectCommit(c.env, v.rc.repo, v.rc.level, name);
+    } catch (e) {
+      return redirect(c, `${v.base}/branches`, { err: (e as Error).message });
+    }
     const stub = repoStub(c.env, v.rc.repo);
     const from = await stub.rpcResolve(String(f.get("from") ?? v.rc.repo.default_branch), []);
     if (!from) return redirect(c, `${v.base}/branches`, { err: "Start point not found" });

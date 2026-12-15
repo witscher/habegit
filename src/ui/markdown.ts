@@ -3,7 +3,10 @@ import { Marked, type Tokens } from "marked";
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
 function safeUrl(href: string, base?: { raw: string; blob: string }): string | null {
-  const h = href.trim();
+  // browsers drop tabs and newlines anywhere in a URL and leading control characters/spaces, so
+  // "java\tscript:" is still javascript: — normalise the same way before deciding
+  const h = href.replace(/[\t\n\r]/g, "").replace(/^[\x00-\x20]+/, "").trim();
+  if (/[\x00-\x1f\x7f]/.test(h)) return null;
   if (/^(https?:|mailto:)/i.test(h)) return h;
   if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return null; // javascript:, data:, etc.
   if (h.startsWith("#") || h.startsWith("/")) return h;

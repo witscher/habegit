@@ -1,8 +1,7 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../lib/ctx";
-import { principal } from "../lib/ctx";
 import { api } from "../api";
-import { AuthError } from "../lib/auth";
+import { AuthError, resolvePrincipal } from "../lib/auth";
 
 export const mcp = new Hono<AppEnv>();
 
@@ -295,7 +294,10 @@ mcp.delete("/", (c) => c.body(null, 405));
 mcp.post("/", async (c) => {
   let p;
   try {
-    p = await principal(c);
+    // MCP clients authenticate with a token; the browser's Access cookie is ignored so other sites cannot
+    // drive these tools with a visitor's session (CSRF)
+    p = await resolvePrincipal(c.env, c.req.raw, { cookie: false });
+    c.set("p", p);
   } catch (e) {
     if (e instanceof AuthError) return c.json(rpcError(null, -32001, e.message), 401, { "www-authenticate": 'Bearer realm="habegit"' });
     throw e;
@@ -356,8 +358,8 @@ mcp.post("/", async (c) => {
           const headers: Record<string, string> = { "content-type": "application/json", "x-habegit-csrf": "1" };
           const auth = c.req.header("authorization");
           if (auth) headers.authorization = auth;
-          const cookie = c.req.header("cookie");
-          if (cookie) headers.cookie = cookie;
+          const xtok = c.req.header("x-habegit-token");
+          if (xtok) headers["x-habegit-token"] = xtok;
           const jwt = c.req.header("cf-access-jwt-assertion");
           if (jwt) headers["cf-access-jwt-assertion"] = jwt;
           const res = await api.request(

@@ -42,9 +42,11 @@ API -X PATCH "$URL/api/v1/repos/$OWNER/$NAME" -d '{"visibility":"public","privat
 git switch -q -c secret/x && echo s > s.txt && git add . && git commit -qm secret && git push -q "$REMOTE" HEAD
 # anonymous = without the global git config (it may contain the habeGit include file that sends the token)
 ANON="$SCHEME://$HOSTPART/git/$OWNER/$NAME.git"
-REFS_ANON="$(GIT_CONFIG_GLOBAL=/dev/null git ls-remote "$ANON")"; REFS_TOK="$(git -c http.extraHeader="X-Habegit-Token: $HABEGIT_TOKEN" ls-remote "$ANON")"
+# local dev treats tokenless requests as the dev user unless they ask to be anonymous
+ANONHDR=""; case "$HOSTPART" in localhost*|127.0.0.1*) ANONHDR="x-habegit-dev-anon: 1" ;; esac
+REFS_ANON="$(GIT_CONFIG_GLOBAL=/dev/null git ${ANONHDR:+-c "http.extraHeader=$ANONHDR"} ls-remote "$ANON")"; REFS_TOK="$(git -c http.extraHeader="X-Habegit-Token: $HABEGIT_TOKEN" ls-remote "$ANON")"
 check '[[ "$REFS_ANON" != *secret/x* ]]' "private branch hidden from anonymous ls-remote"
 git init -q ../anon
-check '! GIT_CONFIG_GLOBAL=/dev/null git -C ../anon fetch -q "$ANON" "$(git rev-parse HEAD)"' "private commit not fetchable anonymously"
+check '! GIT_CONFIG_GLOBAL=/dev/null git ${ANONHDR:+-c "http.extraHeader=$ANONHDR"} -C ../anon fetch -q "$ANON" "$(git rev-parse HEAD)"' "private commit not fetchable anonymously"
 check '[[ "$REFS_TOK" == *secret/x* ]]' "private branch visible with token"
 echo "All checks passed."

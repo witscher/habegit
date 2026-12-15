@@ -795,7 +795,15 @@ export function registerSettingsRoutes(app: Hono<AppEnv>) {
     const url = String(f.get("url") ?? "").trim();
     if (url && !/^https:\/\//.test(url)) return redirect(c, `${v.base}/settings/mirror`, { err: "Mirror URL must use https" });
     const token = String(f.get("token") ?? "");
-    const auth = token ? await encrypt(c.env.ENCRYPTION_KEY, token) : v.rc.repo.mirror_auth;
+    // a stored credential only stays with the same host; a new host needs the token entered again
+    const sameHost = (() => {
+      try {
+        return !!v.rc.repo.mirror_url && new URL(url).origin === new URL(v.rc.repo.mirror_url).origin;
+      } catch {
+        return false;
+      }
+    })();
+    const auth = token ? await encrypt(c.env.ENCRYPTION_KEY, token) : sameHost ? v.rc.repo.mirror_auth : null;
     await c.env.DB.prepare("UPDATE repos SET mirror_url = ?, mirror_auth = ?, mirror_private = ? WHERE id = ?").bind(url || null, url ? auth : null, f.get("include_private") ? 1 : 0, v.rc.repo.id).run();
     if (f.get("sync") && url) S.emit(c.env, waitUntil(c), { kind: "mirror", repoId: v.rc.repo.id });
     return redirect(c, `${v.base}/settings/mirror`, { ok: f.get("sync") ? "Saved — sync started" : "Mirror saved" });

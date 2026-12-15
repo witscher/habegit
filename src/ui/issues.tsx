@@ -12,8 +12,10 @@ import { PromptCard, issuePrompt } from "./prompts";
 export const STATUS_COLORS: Record<string, string> = { backlog: "#8b949e", todo: "#0969da", in_progress: "#bf8700", in_review: "#8250df", done: "#1a7f37" };
 const statusLabel = (k: string) => S.STATUSES.find((s) => s.key === k)?.label ?? k;
 
+/** People to pick as assignee: everyone for those who can assign, otherwise only who is assigned here (no account directory for visitors). */
 async function people(v: RV): Promise<User[]> {
-  return (await v.c.env.DB.prepare("SELECT * FROM users WHERE is_service = 0 ORDER BY username").all<User>()).results;
+  if (v.canTriage) return (await v.c.env.DB.prepare("SELECT * FROM users WHERE is_service = 0 ORDER BY username").all<User>()).results;
+  return (await v.c.env.DB.prepare("SELECT DISTINCT u.* FROM issues i JOIN users u ON u.id = i.assignee_id WHERE i.repo_id = ? ORDER BY u.username").bind(v.rc.repo.id).all<User>()).results;
 }
 
 export function IssueRow({ i, base, showRepo }: { i: Issue; base: string; showRepo?: boolean }) {
@@ -1163,13 +1165,13 @@ export function registerIssueRoutes(app: Hono<AppEnv>, prefix: string, publicMod
     const v = await repoView(c, false);
     if (!v.user) throw new HttpError(401, "Sign in");
     const f = await c.req.formData();
-    await S.editComment(c.env, v.user, parseInt(c.req.param("id"), 10), String(f.get("body") ?? ""), v.canAdmin);
+    await S.editComment(c.env, v.user, v.rc.repo.id, parseInt(c.req.param("id"), 10), String(f.get("body") ?? ""), v.canAdmin);
     return c.redirect(c.req.header("referer") ?? v.base, 303);
   });
   app.post(`${R}/comments/:id{[0-9]+}/delete`, async (c) => {
     const v = await repoView(c, false);
     if (!v.user) throw new HttpError(401, "Sign in");
-    await S.deleteComment(c.env, v.user, parseInt(c.req.param("id"), 10), v.canAdmin);
+    await S.deleteComment(c.env, v.user, v.rc.repo.id, parseInt(c.req.param("id"), 10), v.canAdmin);
     return c.redirect(c.req.header("referer") ?? v.base, 303);
   });
   app.get(`${R}/milestones/new`, async (c) => milestoneForm(await repoView(c, false, "write")));

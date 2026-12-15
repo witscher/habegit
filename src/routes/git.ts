@@ -21,7 +21,7 @@ git.all("/:owner/:repo/*", async (c) => {
 
   let p: Principal;
   try {
-    p = await resolvePrincipal(c.env, c.req.raw);
+    p = await resolvePrincipal(c.env, c.req.raw, { cookie: false });
   } catch (e) {
     if (e instanceof AuthError) return unauthorized(e.message);
     throw e;

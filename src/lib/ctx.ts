@@ -30,6 +30,8 @@ export async function loadRepo(c: C, owner: string, name: string, min: Level = "
   const level = await repoLevel(c.env, p, repo);
   if (level === "none") throw new HttpError(404, "Repository not found");
   if (!atLeast(level, min)) throw new HttpError(p.user ? 403 : 401, min === "write" ? "Write access required" : min === "admin" ? "Admin access required" : "Access denied");
+  // archived repositories are read-only; admin actions (settings) stay possible so they can be un-archived
+  if (repo.archived && min !== "admin" && !["GET", "HEAD", "OPTIONS"].includes(c.req.method)) throw new HttpError(403, "This repository is archived (read-only)");
   return { repo, level, hidden: hiddenPatterns(repo, level), p };
 }
 

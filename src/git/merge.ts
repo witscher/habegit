@@ -2,7 +2,7 @@ import { merge as diff3 } from "node-diff3";
 import type { RepoStore } from "./store";
 import { GitError } from "./store";
 import { serializeTree, serializeCommit, parseTree, isTreeMode, isSubmoduleMode, isSymlinkMode, type TreeEntry, type Person } from "./objects";
-import { hashObject, enc, dec, isBinary, ZERO_OID } from "./util";
+import { hashObject, enc, dec, isBinary, ZERO_OID, validBranchName } from "./util";
 
 type Entry = { mode: string; oid: string };
 
@@ -189,6 +189,7 @@ function validPath(p: string) {
 }
 
 export async function commitFiles(store: RepoStore, a: CommitFilesArgs): Promise<{ oid: string }> {
+  if (!validBranchName(a.branch)) throw new GitError("invalid branch name");
   const ref = "refs/heads/" + a.branch;
   const current = store.getRef(ref);
   if ((current ?? null) !== (a.expectedOid ?? null)) {

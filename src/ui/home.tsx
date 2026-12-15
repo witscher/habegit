@@ -4,7 +4,8 @@ import type { AppEnv, C } from "../lib/ctx";
 import { principal, waitUntil } from "../lib/ctx";
 import * as S from "../lib/services";
 import { HttpError } from "../lib/services";
-import { listReposForUser, getUserByName, type Repo, type User, type MergeRequest } from "../lib/db";
+import { listReposForUser, getUserByName, parseJsonArray, type Repo, type User, type MergeRequest } from "../lib/db";
+import { readableRepoIds } from "../lib/auth";
 import { encrypt } from "../lib/crypto";
 import { Icon, Time, Layout, Flash, Avatar } from "./components";
 import { redirect, flashFrom, EmptyState } from "./common";
@@ -600,6 +601,10 @@ async function globalMrs(c: C) {
           .all<MergeRequest & { repo_owner: string; repo_name: string }>()
       ).results
     : [];
+  // in public repositories the user cannot read, merge requests from or into private branches stay hidden
+  const readable = await readableRepoIds(c.env, await principal(c), repos);
+  const hiddenOf = new Map(repos.map((r) => [r.id, readable.has(r.id) ? [] : parseJsonArray(r.private_branches)]));
+  const visibleMrs = mrs.filter((m) => !S.mrHidden(m, hiddenOf.get(m.repo_id) ?? []));
   return c.html(
     <Layout title="Merge requests" user={user} nav="mrs">
       <main class="wrap-page">
@@ -611,7 +616,7 @@ async function globalMrs(c: C) {
               </a>
             ))}
           </div>
-          <div class="list">{mrs.length ? mrs.map((m) => <MrRow m={m} base="" repoLabel />) : <EmptyState icon="mr" title="No merge requests" />}</div>
+          <div class="list">{visibleMrs.length ? visibleMrs.map((m) => <MrRow m={m} base="" repoLabel />) : <EmptyState icon="mr" title="No merge requests" />}</div>
         </div>
       </main>
     </Layout>,

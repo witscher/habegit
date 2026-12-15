@@ -126,12 +126,16 @@ function treeSortKey(e: TreeEntry): string {
   return e.mode === "40000" || e.mode === "040000" ? e.name + "/" : e.name;
 }
 
+function compareBytes(a: Uint8Array, b: Uint8Array): number {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
+}
+
 export function serializeTree(entries: TreeEntry[]): Uint8Array {
-  const sorted = [...entries].sort((a, b) => {
-    const ka = treeSortKey(a);
-    const kb = treeSortKey(b);
-    return ka < kb ? -1 : ka > kb ? 1 : 0;
-  });
+  // git orders entries by the bytes of the UTF-8 name (trees with a trailing "/")
+  const keyed = entries.map((e) => ({ e, k: enc.encode(treeSortKey(e)) }));
+  const sorted = keyed.sort((a, b) => compareBytes(a.k, b.k)).map((x) => x.e);
   const parts: Uint8Array[] = [];
   for (const e of sorted) {
     const mode = e.mode === "040000" ? "40000" : e.mode;

@@ -1,12 +1,12 @@
 import { Hono } from "hono";
 import type { AppEnv, C } from "../lib/ctx";
 import { principal, loadRepo, waitUntil, checkCsrf } from "../lib/ctx";
-import { AuthError, atLeast, canUseToken, TOKEN_PREFIX } from "../lib/auth";
-import { listReposForUser, getUserByName, type Repo, type Issue, type MergeRequest, now, parseJsonArray, logActivity } from "../lib/db";
+import { AuthError, atLeast, canUseToken, tokenAllowsRepo, readableRepoIds, TOKEN_PREFIX } from "../lib/auth";
+import { listReposForUser, getUserByName, getRepoById, type Repo, type Issue, type MergeRequest, now, parseJsonArray, logActivity } from "../lib/db";
 import * as S from "../lib/services";
 import { HttpError, repoStub, personFor } from "../lib/services";
 import { randomToken, sha256Hex, uuid, encrypt } from "../lib/crypto";
-import { dec } from "../git/util";
+import { dec, matchesAny } from "../git/util";
 import { createToken } from "../lib/tokens";
 import { registerDeviceApi } from "./device";
 
@@ -44,7 +44,22 @@ async function requireUser(c: C, scope: "read" | "write" | "admin" = "read") {
   return p.user;
 }
 
-export function repoJson(env: { PUBLIC_URL: string }, r: Repo) {
+/** Account-wide actions (tokens): not allowed for tokens limited to some repositories. */
+async function requireAccountUser(c: C, scope: "read" | "write" | "admin") {
+  const u = await requireUser(c, scope);
+  const p = await principal(c);
+  if (p.via === "token" && p.tokenRepoIds) throw new HttpError(403, "this token is limited to specific repositories and cannot manage account tokens");
+  return u;
+}
+
+/** Repositories the caller may see, honouring a token's repository limit. */
+async function visibleRepos(c: C) {
+  const p = await principal(c);
+  return (await listReposForUser(c.env, p.user, {})).filter((r) => tokenAllowsRepo(p, r));
+}
+
+/** canRead: private branch patterns are only shown to people who can read the repository. */
+export function repoJson(env: { PUBLIC_URL: string }, r: Repo, canRead = true) {
   return {
     id: r.id,
     owner: r.owner,
@@ -53,7 +68,7 @@ export function repoJson(env: { PUBLIC_URL: string }, r: Repo) {
     description: r.description,
     visibility: r.visibility,
     default_branch: r.default_branch,
-    private_branches: parseJsonArray(r.private_branches),
+    private_branches: canRead ? parseJsonArray(r.private_branches) : [],
     archived: !!r.archived,
     clone_url: `${env.PUBLIC_URL}/git/${r.owner}/${r.name}.git`,
     web_url: `${env.PUBLIC_URL}/${r.owner}/${r.name}`,
@@ -127,13 +142,13 @@ api.delete("/user/token", async (c) => {
 });
 
 api.get("/user/tokens", async (c) => {
-  const u = await requireUser(c, "admin");
+  const u = await requireAccountUser(c, "admin");
   const r = await c.env.DB.prepare("SELECT id, name, prefix, scope, repo_ids, created_at, last_used_at, expires_at, source FROM tokens WHERE user_id = ? ORDER BY created_at DESC").bind(u.id).all();
   return c.json(r.results);
 });
 
 api.post("/user/tokens", async (c) => {
-  const u = await requireUser(c, "admin");
+  const u = await requireAccountUser(c, "admin");
   const b = await body<{ name: string; scope?: string; expires_days?: number; repos?: string[] }>(c);
   const repoIds: string[] = [];
   for (const full of b.repos ?? []) {
@@ -146,7 +161,7 @@ api.post("/user/tokens", async (c) => {
 });
 
 api.delete("/user/tokens/:id", async (c) => {
-  const u = await requireUser(c, "admin");
+  const u = await requireAccountUser(c, "admin");
   await c.env.DB.prepare("DELETE FROM tokens WHERE id = ? AND user_id = ?").bind(c.req.param("id"), u.id).run();
   return c.body(null, 204);
 });
@@ -164,8 +179,9 @@ api.get("/repos", async (c) => {
   const owner = c.req.query("owner");
   const ownerUser = owner ? await getUserByName(c.env, owner) : null;
   let repos = await listReposForUser(c.env, p.user, { q, ownerId: ownerUser?.id });
-  if (p.via === "token" && p.tokenRepoIds) repos = repos.filter((r) => p.tokenRepoIds!.includes(r.id) || r.visibility === "public");
-  return c.json(repos.map((r) => repoJson(c.env, r)));
+  repos = repos.filter((r) => tokenAllowsRepo(p, r));
+  const readable = await readableRepoIds(c.env, p, repos);
+  return c.json(repos.map((r) => repoJson(c.env, r, readable.has(r.id))));
 });
 
 api.post("/repos", async (c) => {
@@ -189,7 +205,7 @@ api.post("/repos/import", async (c) => {
 api.get("/repos/:o/:r", async (c) => {
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
   const refs = await repoStub(c.env, rc.repo).rpcRefs(rc.hidden);
-  return c.json({ ...repoJson(c.env, rc.repo), permission: rc.level, empty: refs.empty, branches: refs.branches.length, tags: refs.tags.length });
+  return c.json({ ...repoJson(c.env, rc.repo, atLeast(rc.level, "read")), permission: rc.level, empty: refs.empty, branches: refs.branches.length, tags: refs.tags.length });
 });
 
 api.patch("/repos/:o/:r", async (c) => {
@@ -225,7 +241,6 @@ api.get("/repos/:o/:r/branches", async (c) => {
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
   const refs = await repoStub(c.env, rc.repo).rpcRefs(rc.hidden);
   const priv = parseJsonArray(rc.repo.private_branches);
-  const { matchesAny } = await import("../git/util");
   return c.json(refs.branches.map((b) => ({ ...b, default: b.name === rc.repo.default_branch, private: matchesAny("refs/heads/" + b.name, priv) })));
 });
 
@@ -233,7 +248,7 @@ api.post("/repos/:o/:r/branches", async (c) => {
   await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
   const b = await body<{ name: string; from?: string }>(c);
-  if (!/^[A-Za-z0-9._\/-]+$/.test(b.name ?? "") || b.name.includes("..")) throw new HttpError(400, "invalid branch name");
+  await S.assertDirectCommit(c.env, rc.repo, rc.level, String(b.name ?? ""));
   const stub = repoStub(c.env, rc.repo);
   const from = await stub.rpcResolve(b.from || rc.repo.default_branch, rc.hidden);
   if (!from) throw new HttpError(400, "start point not found");
@@ -310,6 +325,7 @@ api.put("/repos/:o/:r/contents", async (c) => {
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
   const b = await body<{ branch?: string; message: string; files: { path: string; content?: string; base64?: string; delete?: boolean; from_path?: string; executable?: boolean }[]; expected_head?: string; create_branch_from?: string }>(c);
   const branch = b.branch || rc.repo.default_branch;
+  await S.assertDirectCommit(c.env, rc.repo, rc.level, branch);
   const stub = repoStub(c.env, rc.repo);
   const current = await stub.rpcResolve("refs/heads/" + branch, []);
   let start: string | undefined;
@@ -398,8 +414,7 @@ function issueFilter(c: C): S.IssueFilter {
 }
 
 api.get("/issues", async (c) => {
-  const p = await principal(c);
-  const repos = await listReposForUser(c.env, p.user, {});
+  const repos = await visibleRepos(c);
   const r = await S.listIssues(c.env, repos.map((x) => x.id), issueFilter(c));
   return c.json({ total: r.total, issues: r.issues.map(issueJson) });
 });
@@ -477,16 +492,29 @@ api.post("/repos/:o/:r/issues/:n/comments", async (c) => {
   return c.json({ id: cm.id, author: cm.author_name, body: cm.body, created_at: iso(cm.created_at) }, 201);
 });
 
+/** The repository a comment lives in, with the caller's access to it (token limits included). */
+async function commentRepo(c: C) {
+  const id = parseInt(c.req.param("id") ?? "", 10);
+  const row = Number.isInteger(id) ? await c.env.DB.prepare("SELECT repo_id FROM comments WHERE id = ?").bind(id).first<{ repo_id: string }>() : null;
+  const repo = row ? await getRepoById(c.env, row.repo_id) : null;
+  if (!repo) throw new HttpError(404, "comment not found");
+  const rc = await loadRepo(c, repo.owner, repo.name);
+  if (rc.repo.archived) throw new HttpError(403, "This repository is archived (read-only)");
+  return { id, rc };
+}
+
 api.patch("/comments/:id", async (c) => {
   const u = await requireUser(c, "write");
+  const { id, rc } = await commentRepo(c);
   const b = await body<{ body: string }>(c);
-  await S.editComment(c.env, u, parseInt(c.req.param("id"), 10), b.body ?? "", !!u.is_admin);
+  await S.editComment(c.env, u, rc.repo.id, id, b.body ?? "", atLeast(rc.level, "admin"));
   return c.json({ ok: true });
 });
 
 api.delete("/comments/:id", async (c) => {
   const u = await requireUser(c, "write");
-  await S.deleteComment(c.env, u, parseInt(c.req.param("id"), 10), !!u.is_admin);
+  const { id, rc } = await commentRepo(c);
+  await S.deleteComment(c.env, u, rc.repo.id, id, atLeast(rc.level, "admin"));
   return c.body(null, 204);
 });
 
@@ -539,8 +567,7 @@ api.get("/repos/:o/:r/roadmap", async (c) => {
 });
 
 api.get("/roadmap", async (c) => {
-  const p = await principal(c);
-  const repos = await listReposForUser(c.env, p.user, {});
+  const repos = await visibleRepos(c);
   const d = await S.roadmapData(c.env, repos.map((r) => r.id));
   return c.json({ milestones: d.milestones, issues: d.issues.map(issueJson) });
 });
@@ -598,7 +625,7 @@ api.post("/repos/:o/:r/merge_requests/:n/comments", async (c) => {
   const u = await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "read");
   const mr = await S.getMR(c.env, rc.repo.id, parseInt(c.req.param("n"), 10));
-  if (!mr) throw new HttpError(404, "merge request not found");
+  if (!mr || S.mrHidden(mr, rc.hidden)) throw new HttpError(404, "merge request not found");
   const b = await body<{ body: string; path?: string; line?: number; side?: "old" | "new" }>(c);
   const cm = await S.addComment(c.env, rc.repo, u, "mr", mr, b.body ?? "", waitUntil(c), b.path && b.line ? { path: b.path, line: b.line, side: b.side ?? "new", commit: mr.head_oid ?? undefined } : undefined);
   return c.json({ id: cm.id, author: cm.author_name, body: cm.body, created_at: iso(cm.created_at) }, 201);
@@ -609,7 +636,7 @@ api.post("/repos/:o/:r/merge_requests/:n/merge", async (c) => {
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
   const b = await body<{ method?: "merge" | "squash" | "ff"; message?: string; delete_branch?: boolean }>(c);
   const mr = await S.getMR(c.env, rc.repo.id, parseInt(c.req.param("n"), 10));
-  if (!mr) throw new HttpError(404, "merge request not found");
+  if (!mr || S.mrHidden(mr, rc.hidden)) throw new HttpError(404, "merge request not found");
   const rules = await import("../lib/db").then((m) => m.getBranchRules(c.env, rc.repo.id));
   void rules;
   const r = await S.mergeMR(c.env, rc.repo, u, mr.number, { method: b.method ?? "merge", message: b.message, deleteBranch: b.delete_branch }, waitUntil(c));
@@ -619,8 +646,27 @@ api.post("/repos/:o/:r/merge_requests/:n/merge", async (c) => {
 // ------------------------------------------------------------------ activity
 api.get("/repos/:o/:r/activity", async (c) => {
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
-  const r = await c.env.DB.prepare("SELECT a.*, u.username AS actor FROM activity a LEFT JOIN users u ON u.id = a.actor_id WHERE a.repo_id = ? ORDER BY a.id DESC LIMIT 50").bind(rc.repo.id).all();
-  return c.json(r.results.map((x) => ({ ...x, data: JSON.parse(String(x.data)) })));
+  const r = await c.env.DB.prepare("SELECT a.*, u.username AS actor FROM activity a LEFT JOIN users u ON u.id = a.actor_id WHERE a.repo_id = ? ORDER BY a.id DESC LIMIT ?")
+    .bind(rc.repo.id, rc.hidden.length ? 300 : 50)
+    .all();
+  let rows = r.results.map((x) => ({ ...x, kind: String(x.kind), data: JSON.parse(String(x.data)) as Record<string, unknown> }));
+  if (rc.hidden.length) {
+    // pushes to private branches and merge requests touching them are not for this caller
+    const hiddenMrs = new Set(
+      (await c.env.DB.prepare("SELECT number, source_branch, target_branch FROM merge_requests WHERE repo_id = ?").bind(rc.repo.id).all<{ number: number; source_branch: string; target_branch: string }>()).results
+        .filter((m) => S.mrHidden(m, rc.hidden))
+        .map((m) => m.number),
+    );
+    rows = rows.filter((x) => {
+      const d = x.data;
+      if (typeof d.branch === "string" && matchesAny("refs/heads/" + d.branch, rc.hidden)) return false;
+      if (typeof d.ref === "string" && matchesAny(d.ref, rc.hidden)) return false;
+      if (typeof d.tag === "string" && matchesAny("refs/tags/" + d.tag, rc.hidden)) return false;
+      if (x.kind.startsWith("mr.") && hiddenMrs.has(Number(d.number))) return false;
+      return true;
+    });
+  }
+  return c.json(rows.slice(0, 50));
 });
 
 void logActivity;

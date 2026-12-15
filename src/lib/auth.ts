@@ -177,7 +177,7 @@ export class AuthError extends Error {
 /**
  * Resolve the caller. Tokens win over Access identities. Invalid tokens raise 401.
  */
-export async function resolvePrincipal(env: Env, req: Request): Promise<Principal> {
+export async function resolvePrincipal(env: Env, req: Request, opts: { cookie?: boolean } = {}): Promise<Principal> {
   const tokens = extractTokens(req);
   if (tokens.length) {
     for (const t of tokens) {
@@ -186,7 +186,9 @@ export async function resolvePrincipal(env: Env, req: Request): Promise<Principa
     }
     throw new AuthError(401, "invalid or expired token");
   }
-  const jwt = req.headers.get("cf-access-jwt-assertion") ?? getCookie(req, "CF_Authorization");
+  // git and MCP clients never use the browser's Access cookie; ignoring it there means a cross-site
+  // request from another page cannot act with the visitor's session (CSRF).
+  const jwt = req.headers.get("cf-access-jwt-assertion") ?? (opts.cookie === false ? null : getCookie(req, "CF_Authorization"));
   if (jwt) {
     const claims = await verifyAccessJwt(env, jwt);
     if (claims) {
@@ -227,6 +229,29 @@ export async function repoLevel(env: Env, p: Principal, repo: Repo): Promise<Lev
 export function hiddenPatterns(repo: Repo, level: Level): string[] {
   if (atLeast(level, "read")) return [];
   return parseJsonArray(repo.private_branches);
+}
+
+/**
+ * For lists across repositories: the ids of those the caller can read (owner, collaborator, site admin),
+ * honouring a token's repository limit. Everything else is at most public-level, so private branches stay hidden.
+ */
+export async function readableRepoIds(env: Env, p: Principal, repos: { id: string; owner_id: string; visibility: string }[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  const u = p.user;
+  if (!u) return out;
+  const collab = new Set(
+    (await env.DB.prepare("SELECT repo_id FROM collaborators WHERE user_id = ?").bind(u.id).all<{ repo_id: string }>()).results.map((r) => r.repo_id),
+  );
+  for (const r of repos) {
+    if (p.via === "token" && p.tokenRepoIds && !p.tokenRepoIds.includes(r.id)) continue;
+    if (u.is_admin || r.owner_id === u.id || collab.has(r.id)) out.add(r.id);
+  }
+  return out;
+}
+
+/** A token restricted to some repositories must not see or manage anything outside them. */
+export function tokenAllowsRepo(p: Principal, repo: { id: string; visibility: string }): boolean {
+  return !(p.via === "token" && p.tokenRepoIds) || p.tokenRepoIds.includes(repo.id) || repo.visibility === "public";
 }
 
 export function canUseToken(p: Principal, needed: "read" | "write" | "admin"): boolean {
