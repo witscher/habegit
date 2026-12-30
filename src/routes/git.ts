@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "../env";
 import { getRepo } from "../lib/db";
 import { resolvePrincipal, repoLevel, atLeast, AuthError, type Principal } from "../lib/auth";
+import { handleLfs } from "./lfs";
 import { buildGitCtx, repoStub, createRepo, validRepoName } from "../lib/services";
 
 export const git = new Hono<{ Bindings: Env }>();
@@ -15,6 +16,7 @@ git.all("/:owner/:repo/*", async (c) => {
   const name = c.req.param("repo").replace(/\.git$/, "");
   const url = new URL(c.req.url);
   const rest = "/" + url.pathname.split("/").slice(4).join("/");
+  if (rest.startsWith("/info/lfs/")) return handleLfs(c.env, c.req.raw, owner, name, rest.slice("/info/lfs/".length));
   const isReceive = url.searchParams.get("service") === "git-receive-pack" || rest.endsWith("/git-receive-pack");
   const isUpload = url.searchParams.get("service") === "git-upload-pack" || rest.endsWith("/git-upload-pack");
   if (!isReceive && !isUpload) return new Response("Only the smart HTTP protocol is supported\n", { status: 404 });

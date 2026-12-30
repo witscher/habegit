@@ -6,6 +6,8 @@ import * as S from "../lib/services";
 import { HttpError, repoStub } from "../lib/services";
 import { getBranchRules, getCollaborators, getUserByName, now, parseJsonArray, type Webhook, type User, listReposForUser } from "../lib/db";
 import { encrypt } from "../lib/crypto";
+import { lfsUsage } from "../lib/lfs";
+import { humanSize } from "./code";
 import { createToken } from "../api";
 import { PLUGIN_MARKETPLACE } from "../agents-md";
 import { deliverOne } from "../lib/events";
@@ -38,6 +40,7 @@ async function settingsPage(v: RV, section: string) {
   let content;
   if (section === "general") {
     const refs = await getRefs(v);
+    const lfs = await lfsUsage(v.c.env, repo.id);
     content = (
       <>
         <form method="post" action={`${base}/settings/general`} class="box">
@@ -87,6 +90,13 @@ async function settingsPage(v: RV, section: string) {
             <label class="check">
               <input type="checkbox" name="archived" value="1" checked={!!repo.archived} /> Archived (read-only: pushes and edits are rejected)
             </label>
+            <label class="check">
+              <input type="checkbox" name="lfs" value="1" checked={!!repo.lfs_enabled} /> Git LFS (accept large files up to 500 MB each)
+            </label>
+            <div class="hint">
+              {lfs.files ? `${lfs.files} ${lfs.files === 1 ? "file" : "files"}, ${humanSize(lfs.bytes)} stored. ` : ""}
+              Only files chosen with <code>git lfs track</code> are stored there. Turning this off stops new uploads; stored files stay available.
+            </div>
             <button class="btn primary mt16" type="submit">
               Save
             </button>
@@ -316,6 +326,11 @@ async function settingsPage(v: RV, section: string) {
           <Icon name="refresh" /> <strong>Push mirror</strong>
         </div>
         <form method="post" action={`${base}/settings/mirror`} class="box-body">
+          {repo.lfs_enabled ? (
+            <p class="small muted">
+              This repository uses Git LFS. The mirror does not transfer LFS files, and GitHub rejects pushes that refer to LFS files it does not have.
+            </p>
+          ) : null}
           <p class="muted">After every push, habeGit force-pushes all branches and tags to this remote (e.g. a GitHub repository) and removes branches that were deleted here.</p>
           <div class="field">
             <label>Remote URL</label>
@@ -717,8 +732,8 @@ export function registerSettingsRoutes(app: Hono<AppEnv>) {
       if (!(await stub.rpcRefs([])).branches.some((b) => b.name === db)) return redirect(c, `${v.base}/settings/general`, { err: `Branch '${db}' does not exist` });
       await stub.rpcSetHead(db);
     }
-    await c.env.DB.prepare("UPDATE repos SET name = ?, description = ?, visibility = ?, default_branch = ?, archived = ?, updated_at = ? WHERE id = ?")
-      .bind(name, String(f.get("description") ?? ""), f.get("visibility") === "public" ? "public" : "private", db, f.get("archived") ? 1 : 0, now(), v.rc.repo.id)
+    await c.env.DB.prepare("UPDATE repos SET name = ?, description = ?, visibility = ?, default_branch = ?, archived = ?, lfs_enabled = ?, updated_at = ? WHERE id = ?")
+      .bind(name, String(f.get("description") ?? ""), f.get("visibility") === "public" ? "public" : "private", db, f.get("archived") ? 1 : 0, f.get("lfs") ? 1 : 0, now(), v.rc.repo.id)
       .run();
     return redirect(c, `/${v.rc.repo.owner}/${name}/settings/general`, { ok: "Settings saved" });
   });

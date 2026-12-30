@@ -67,6 +67,21 @@ git config --global http.https://habegit.davebuilds.net/.extraHeader "X-Habegit-
 
 Public repositories: anonymous `git clone https://habegit.davebuilds.net/git/<owner>/<repo>.git`, web view at `https://habegit.davebuilds.net/<owner>/<repo>` without signing in (old `/p/…` links redirect).
 
+## Git LFS
+
+Off by default. A repository admin turns it on under Settings → General (or `PATCH /api/v1/repos/<owner>/<repo>` with `{"lfs": true}` and an admin-scope token). Then, in the repository:
+
+```bash
+git lfs install            # once per machine, after installing git-lfs
+git lfs track "*.psd"      # writes .gitattributes: commit it
+```
+
+- Only tracked files go to LFS (R2, `lfs/<repo-id>/<sha256>`); R2 checks the SHA-256 on upload. Up to 500 MB per file.
+- Sign-in is the same as for git. Files referenced only from private branches are not served to people who cannot see those branches.
+- The web view, raw links and `contents?raw=1` serve the real file. Diffs and tar.gz downloads contain the pointer files, and the web editor and `commit_files` commit files directly, without LFS.
+- The push mirror and the import do not transfer LFS files; GitHub rejects mirror pushes that refer to LFS files it does not have.
+- No file locking. Stored files are only removed together with the repository.
+
 ## Development & deployment
 
 ```bash
@@ -93,4 +108,4 @@ Production secret: `ENCRYPTION_KEY` (encrypts mirror/import tokens and webhook s
 - Push size: one push request may be up to the zone's request body limit (500 MB on this Enterprise zone). Tested: Django (570k objects, 294 MB pack) pushed in ~4.5 min and cloned back in ~2 min; express.js (34k objects) push 22 s / clone 10 s.
 - Packs are served without deltas (objects are stored individually, compressed), so clones transfer more bytes than from GitHub.
 - Per-request CPU limit is 5 minutes (configured); a single repository DO holds up to 10 GB.
-- No SSH, no git LFS, no CI runner, no blame view.
+- No SSH, no CI runner, no blame view.

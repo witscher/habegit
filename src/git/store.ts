@@ -3,6 +3,7 @@ import type { Env, GitCtx } from "../env";
 import { deflate, inflate } from "./zlib";
 import { parseCommit, parseTree, parseTag, commitSummary, isTreeMode, isSubmoduleMode, type TreeEntry, type Commit } from "./objects";
 import { hashObject, toArrayBuffer, isOid, type ObjType, TYPE_NAMES, TYPE_NUM, matchesAny, MaxHeap } from "./util";
+import { parseLfsPointer } from "../lib/lfs";
 import type { PackSink, PackEntrySource } from "./pack";
 import { handleGitRequest } from "./protocol";
 import * as ops from "./ops";
@@ -909,6 +910,23 @@ export class RepoStore extends DurableObject<Env> {
   }
   async rpcArchive(commit: string, prefix: string): Promise<ReadableStream<Uint8Array>> {
     return ops.archive(this, commit, prefix);
+  }
+  private lfsVisible: { key: string; oids: Set<string> } | null = null;
+  /** Which of these LFS files are referenced from history reachable by refs that are not hidden? */
+  async rpcLfsVisible(hidden: string[], oids: string[]): Promise<string[]> {
+    const refs = this.visibleRefs(hidden);
+    const key = refs.map((r) => r.name + " " + r.oid).join("\n");
+    if (this.lfsVisible?.key !== key) {
+      const found = new Set<string>();
+      const { objects } = await this.enumerateObjects({ wants: [...new Set(refs.map((r) => r.oid))], haves: [] });
+      for (const o of objects) {
+        if (o.type !== "blob" || (this.objectMeta(o.oid)?.size ?? 0) > 1024) continue;
+        const p = parseLfsPointer(new TextDecoder().decode(await this.getTyped(o.oid, "blob")));
+        if (p) found.add(p.oid);
+      }
+      this.lfsVisible = { key, oids: found };
+    }
+    return oids.filter((o) => this.lfsVisible!.oids.has(o));
   }
   async rpcDestroy() {
     // delete R2 objects then wipe storage

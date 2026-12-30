@@ -1,6 +1,7 @@
 import { structuredPatch } from "diff";
 import type { RepoStore } from "./store";
 import { GitError } from "./store";
+import { parseLfsPointer } from "../lib/lfs";
 import { parseTag, isTreeMode, isSubmoduleMode, isSymlinkMode, type TreeEntry, type Person } from "./objects";
 import { dec, isBinary, isUtf8, matchesAny, MaxHeap, ZERO_OID } from "./util";
 export { merge, mergeCheck, commitFiles, type MergeArgs, type CommitFilesArgs } from "./merge";
@@ -106,7 +107,7 @@ export async function blobStream(store: RepoStore, commit: string, path: string)
       if (pos >= data.length) c.close();
     },
   });
-  return { size: data.length, binary: isBinary(data), body };
+  return { size: data.length, binary: isBinary(data), lfs: data.length < 1024 ? parseLfsPointer(dec.decode(data)) : null, body };
 }
 
 export interface LogEntry {
@@ -362,7 +363,7 @@ export async function diffTrees(store: RepoStore, baseTree: string | null, headT
       }
       fd.hunks.push({ header: `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, oldStart: h.oldStart, newStart: h.newStart, lines });
     }
-    work -= 4 * Math.min(fd.additions, fd.deletions) ** 2;
+    work = Math.max(0, work - 4 * Math.min(fd.additions, fd.deletions) ** 2);
     totalAdd += fd.additions;
     totalDel += fd.deletions;
     const cost = sa.length + sb.length;

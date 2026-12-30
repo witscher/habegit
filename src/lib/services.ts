@@ -17,6 +17,7 @@ import { type Principal, type Level, atLeast, hiddenPatterns, RESERVED } from ".
 import { uuid } from "./crypto";
 import type { Person } from "../git/objects";
 import { matchesAny, validBranchName } from "../git/util";
+import { deleteLfs } from "./lfs";
 
 export class HttpError extends Error {
   constructor(public status: number, message: string) {
@@ -122,6 +123,7 @@ export async function createRepo(
 
 export async function deleteRepo(env: Env, repo: Repo) {
   await repoStub(env, repo).rpcDestroy();
+  await deleteLfs(env, repo.id);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM issue_labels WHERE issue_id IN (SELECT id FROM issues WHERE repo_id = ?)").bind(repo.id),
     env.DB.prepare("DELETE FROM comments WHERE repo_id = ?").bind(repo.id),

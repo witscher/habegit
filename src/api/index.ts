@@ -8,6 +8,7 @@ import { HttpError, repoStub, personFor } from "../lib/services";
 import { randomToken, sha256Hex, uuid, encrypt } from "../lib/crypto";
 import { matchesAny } from "../git/util";
 import { createToken } from "../lib/tokens";
+import { parseLfsPointer, serveLfs } from "../lib/lfs";
 import { registerDeviceApi } from "./device";
 
 export { createToken };
@@ -112,6 +113,7 @@ export function repoJson(env: { PUBLIC_URL: string }, r: Repo, canRead = true) {
     default_branch: r.default_branch,
     private_branches: canRead ? parseJsonArray(r.private_branches) : [],
     archived: !!r.archived,
+    lfs: !!r.lfs_enabled,
     clone_url: `${env.PUBLIC_URL}/git/${r.owner}/${r.name}.git`,
     web_url: `${env.PUBLIC_URL}/${r.owner}/${r.name}`,
     created_at: iso(r.created_at),
@@ -255,13 +257,14 @@ api.get("/repos/:o/:r", async (c) => {
 api.patch("/repos/:o/:r", async (c) => {
   await requireUser(c, "admin");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "admin");
-  const b = await body<{ description?: string; visibility?: string; default_branch?: string; private_branches?: string[]; archived?: boolean }>(c, { description: "string", visibility: "string", default_branch: "string", private_branches: "string[]", archived: "boolean" });
+  const b = await body<{ description?: string; visibility?: string; default_branch?: string; private_branches?: string[]; archived?: boolean; lfs?: boolean }>(c, { description: "string", visibility: "string", default_branch: "string", private_branches: "string[]", archived: "boolean", lfs: "boolean" });
   const sets: string[] = [];
   const binds: unknown[] = [];
   if (b.description !== undefined) sets.push("description = ?"), binds.push(b.description);
   if (b.visibility === "public" || b.visibility === "private") sets.push("visibility = ?"), binds.push(b.visibility);
   if (b.private_branches) sets.push("private_branches = ?"), binds.push(JSON.stringify(b.private_branches));
   if (b.archived !== undefined) sets.push("archived = ?"), binds.push(b.archived ? 1 : 0);
+  if (b.lfs !== undefined) sets.push("lfs_enabled = ?"), binds.push(b.lfs ? 1 : 0);
   if (b.default_branch) {
     const ok = await repoStub(c.env, rc.repo).rpcResolve("refs/heads/" + b.default_branch, []);
     if (!ok) throw new HttpError(400, "branch does not exist");
@@ -360,10 +363,17 @@ api.get("/repos/:o/:r/contents", async (c) => {
   if (c.req.query("raw")) {
     const s = await repoStub(c.env, rc.repo).rpcBlobStream(oid, path);
     if (!s) throw new HttpError(404, "file not found");
+    if (s.lfs) {
+      await s.body.cancel();
+      const r = await serveLfs(c.env, rc.repo.id, s.lfs.oid, c.req.raw, { "x-content-type-options": "nosniff" });
+      if (!r) throw new HttpError(404, "the Git LFS file was never uploaded to habeGit");
+      return r;
+    }
     return new Response(s.body.pipeThrough(new FixedLengthStream(s.size)), { headers: { "content-type": s.binary ? "application/octet-stream" : "text/plain; charset=utf-8" } });
   }
   const b = await repoStub(c.env, rc.repo).rpcBlob(oid, path, 5_000_000);
   if (!b) throw new HttpError(404, "file not found");
+  const lfs = b.binary ? null : parseLfsPointer(b.text);
   let content: string;
   let encoding: "utf-8" | "base64";
   // text in another encoding is sent as bytes too: decoding it as UTF-8 would lose characters
@@ -376,7 +386,7 @@ api.get("/repos/:o/:r/contents", async (c) => {
     content = b.mode === "160000" ? b.text! : new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }).decode(b.data);
     encoding = "utf-8";
   }
-  return c.json({ commit: oid, path, oid: b.oid, size: b.size, truncated: b.truncated, encoding, content });
+  return c.json({ commit: oid, path, oid: b.oid, size: b.size, truncated: b.truncated, encoding, content, ...(lfs ? { lfs } : {}) });
 });
 
 api.put("/repos/:o/:r/contents", async (c) => {

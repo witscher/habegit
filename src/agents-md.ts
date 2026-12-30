@@ -212,6 +212,7 @@ Claude Code cloud sessions run in a fresh VM each time. Differences:
 - Revoke this machine's token: \`curl -X DELETE ${BASE}/api/v1/user/token -H "Authorization: Bearer $(cat ~/.config/habegit/token)" && rm -f ~/.config/habegit/token ~/.config/habegit/gitconfig\`. All tokens: ${BASE}/settings/tokens.
 - \`401 invalid or expired token\` → the token was revoked: repeat Step 1.
 - Private branches missing after clone → \`git config --global --get-all include.path\` must list \`~/.config/habegit/gitconfig\`.
-- Pushes are limited to about 500 MB per push; Git LFS and SSH are not supported.
+- Pushes are limited to about 500 MB per push; SSH is not supported.
+- Git LFS (up to 500 MB per file) is off by default. \`Git LFS is turned off for this repository\` → ask the user whether to turn it on; a repository admin does that under Settings → General. Do not start tracking files with LFS without asking.
 `;
 }

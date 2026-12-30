@@ -4,6 +4,7 @@ import type { AppEnv, C } from "../lib/ctx";
 import { waitUntil } from "../lib/ctx";
 import { repoStub, HttpError, personFor, emit, assertDirectCommit } from "../lib/services";
 import { parseJsonArray, getBranchRules } from "../lib/db";
+import { parseLfsPointer, serveLfs } from "../lib/lfs";
 import { matchesAny } from "../git/util";
 import { Icon, Time, Markdown, Avatar, timeAgo } from "./components";
 import { PromptCard, repoPrompts, emptyRepoPrompt } from "./prompts";
@@ -343,11 +344,18 @@ async function blobView(v: RV, ref: string, oid: string, path: string) {
   const lines = b.text != null ? b.text.split("\n") : [];
   if (lines.length && lines[lines.length - 1] === "") lines.pop();
   const lang = langFor(path);
+  const lfs = b.binary ? null : parseLfsPointer(b.text);
   let content;
   if (IMG.test(path) || /\.svg$/i.test(path)) {
     content = (
       <div class="box-body" style="text-align:center;background:var(--bg2)">
         <img src={rawUrl} alt={path} style="max-width:100%" />
+      </div>
+    );
+  } else if (lfs) {
+    content = (
+      <div class="empty">
+        Stored in Git LFS ({humanSize(lfs.size)}). <a href={`${rawUrl}?download=1`}>Download</a>
       </div>
     );
   } else if (b.binary) {
@@ -396,12 +404,13 @@ async function blobView(v: RV, ref: string, oid: string, path: string) {
         {await LastCommit({ v, oid, path })}
         <div class="box-head">
           <span class="small muted">
-            {b.text != null && !b.binary ? `${lines.length} lines · ` : ""}
-            {humanSize(b.size)}
+            {b.text != null && !b.binary && !lfs ? `${lines.length} lines · ` : ""}
+            {humanSize(lfs?.size ?? b.size)}
+            {lfs ? " · Git LFS" : ""}
             {b.mode === "100755" ? " · executable" : ""}
           </span>
           <div class="right row">
-            {isMd ? (
+            {isMd && !lfs ? (
               <div class="btn-group">
                 <a class={`btn sm ${!showSource ? "primary" : ""}`} href="?">
                   Preview
@@ -420,7 +429,7 @@ async function blobView(v: RV, ref: string, oid: string, path: string) {
             <a class="btn sm" href={`${v.base}/commits/${encPath(ref)}/${encPath(path)}`}>
               <Icon name="history" /> History
             </a>
-            {v.canWrite && isBranch && editable({ ...b, truncated: b.size > 5_000_000 }) ? (
+            {v.canWrite && isBranch && !lfs && editable({ ...b, truncated: b.size > 5_000_000 }) ? (
               <a class="btn sm" href={`${v.base}/edit/${encPath(ref)}/${encPath(path)}`} title="Edit this file">
                 <Icon name="pencil" />
               </a>
@@ -459,6 +468,12 @@ async function rawView(v: RV, ref: string, oid: string, path: string) {
     const file = path.split("/").pop()!;
     // header values are ASCII; filename* carries the real name
     headers["content-disposition"] = `attachment; filename="${file.replace(/[^\x20-\x7e]|["\\%]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(file).replace(/['()*]/g, (x) => "%" + x.charCodeAt(0).toString(16))}`;
+  }
+  if (b.lfs) {
+    await b.body.cancel();
+    const r = await serveLfs(v.c.env, v.rc.repo.id, b.lfs.oid, v.c.req.raw, { ...headers, "content-type": mimeFor(path, true) });
+    if (!r) throw new HttpError(404, "This file is stored in Git LFS, but its content was never uploaded to habeGit");
+    return r;
   }
   return new Response(b.body.pipeThrough(new FixedLengthStream(b.size)), { headers });
 }

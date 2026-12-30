@@ -20,6 +20,7 @@ export interface Repo {
   default_branch: string;
   private_branches: string; // JSON array
   archived: number;
+  lfs_enabled: number;
   mirror_url: string | null;
   mirror_auth: string | null;
   mirror_private: number;
