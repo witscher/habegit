@@ -193,8 +193,8 @@ api.post("/repos", async (c) => {
 
 api.post("/repos/import", async (c) => {
   const u = await requireUser(c, "write");
-  const b = await body<{ url: string; name?: string; token?: string; visibility?: "public" | "private"; issues?: boolean; description?: string }>(c);
-  if (!/^https:\/\//.test(b.url ?? "")) throw new HttpError(400, "url must be an https git URL");
+  const b = await body<{ url: string; name?: string; token?: string; visibility?: "public" | "private"; issues?: boolean; description?: string }>(c, { url: "string", name: "string", token: "string", visibility: "string", issues: "boolean", description: "string" });
+  if (!S.validRemoteUrl(b.url ?? "")) throw new HttpError(400, "url must be an https git URL");
   const name = b.name || b.url.replace(/\/+$/, "").split("/").pop()!.replace(/\.git$/, "");
   const repo = await S.createRepo(c.env, u, { name, description: b.description, visibility: b.visibility === "public" ? "public" : "private" });
   await c.env.DB.prepare("UPDATE repos SET import_status = 'queued' WHERE id = ?").bind(repo.id).run();

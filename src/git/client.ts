@@ -175,5 +175,7 @@ export async function pushMirror(store: RepoStore, rawUrl: string, auth: string 
     const t = pktText(it);
     if (t) report.push(t);
   }
+  const refused = report.filter((l) => !/^(unpack ok|ok )/.test(l));
+  if (refused.length) throw new GitError(`the remote refused ${refused.length} of ${cmds.length} ref(s): ${refused.map((l) => l.replace(/^ng /, "")).join("; ")}`);
   return { updated: cmds.map((c) => c.ref), message: report.join("\n") };
 }

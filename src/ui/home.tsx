@@ -671,14 +671,14 @@ export function registerHomeRoutes(app: Hono<AppEnv>) {
     const user = await requireUser(c);
     const f = await c.req.formData();
     const url = String(f.get("url") ?? "").trim();
-    if (!/^https:\/\//.test(url)) return redirect(c, "/import", { err: "Please enter an https URL" });
+    if (!S.validRemoteUrl(url)) return redirect(c, "/import", { err: "Please enter an https URL" });
     const name = String(f.get("name") || "").trim() || url.replace(/\/+$/, "").split("/").pop()!.replace(/\.git$/, "");
     try {
       const repo = await S.createRepo(c.env, user, { name, visibility: f.get("visibility") === "public" ? "public" : "private" });
       const token = String(f.get("token") ?? "");
       const enc = token ? await encrypt(c.env.ENCRYPTION_KEY, token) : null;
       await c.env.DB.prepare("UPDATE repos SET import_status = 'queued' WHERE id = ?").bind(repo.id).run();
-      if (f.get("mirror") && token) await c.env.DB.prepare("UPDATE repos SET mirror_url = ?, mirror_auth = ? WHERE id = ?").bind(url.replace(/\/+$/, "") + (url.endsWith(".git") ? "" : ".git"), enc, repo.id).run();
+      if (f.get("mirror") && token) await c.env.DB.prepare("UPDATE repos SET mirror_url = ?, mirror_auth = ? WHERE id = ?").bind(url.replace(/(\.git)?\/*$/, ".git"), enc, repo.id).run();
       S.emit(c.env, waitUntil(c), { kind: "import", repoId: repo.id, actorId: user.id, url, auth: enc, issues: f.get("issues") === "1" });
       return redirect(c, `/${repo.owner}/${repo.name}`, { ok: "Import started — refresh in a moment." });
     } catch (e) {

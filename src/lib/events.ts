@@ -152,7 +152,7 @@ async function runImport(env: Env, repo: Repo, actor: User | null, url: string, 
     const res = await repoStub(env, repo).rpcImport(url, token ? basicAuth(token) : null);
     if (res.head) await env.DB.prepare("UPDATE repos SET default_branch = ? WHERE id = ?").bind(res.head.replace(/^refs\/heads\//, ""), repo.id).run();
     let issueNote = "";
-    const m = /github\.com[/:]([^/]+)\/([^/.]+)/.exec(url);
+    const m = /github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?\/*$/.exec(url);
     if (issues && m) {
       try {
         issueNote = await importGithubIssues(env, repo, actor, m[1], m[2], token && !token.includes(":") ? token : token?.split(":")[1] ?? null);

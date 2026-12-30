@@ -73,6 +73,9 @@ export function emit(env: Env, waitUntil: (p: Promise<unknown>) => void, msg: Ev
 // ------------------------------------------------------------------ repos
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
+/** An https URL with a host, for imports and mirrors. */
+export const validRemoteUrl = (url: string) => /^https:\/\//.test(url) && URL.canParse(url);
+
 export function validRepoName(name: string) {
   return NAME_RE.test(name) && !name.endsWith(".git") && !RESERVED.has(name.toLowerCase());
 }

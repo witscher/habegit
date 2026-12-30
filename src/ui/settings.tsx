@@ -763,7 +763,7 @@ export function registerSettingsRoutes(app: Hono<AppEnv>) {
     const v = await repoView(c, false, "admin");
     const f = await c.req.formData();
     const url = String(f.get("url") ?? "");
-    if (!/^https?:\/\//.test(url)) return redirect(c, `${v.base}/settings/webhooks`, { err: "Invalid URL" });
+    if (!URL.canParse(url) || !/^https?:\/\//.test(url)) return redirect(c, `${v.base}/settings/webhooks`, { err: "Invalid URL" });
     const secret = String(f.get("secret") ?? "");
     const events = f.getAll("events").map(String);
     await c.env.DB.prepare("INSERT INTO webhooks (repo_id, url, secret, events, active, created_at) VALUES (?, ?, ?, ?, 1, ?)")
@@ -793,7 +793,7 @@ export function registerSettingsRoutes(app: Hono<AppEnv>) {
       return redirect(c, `${v.base}/settings/mirror`, { ok: "Mirror removed" });
     }
     const url = String(f.get("url") ?? "").trim();
-    if (url && !/^https:\/\//.test(url)) return redirect(c, `${v.base}/settings/mirror`, { err: "Mirror URL must use https" });
+    if (url && !S.validRemoteUrl(url)) return redirect(c, `${v.base}/settings/mirror`, { err: "Mirror URL must use https" });
     const token = String(f.get("token") ?? "");
     // a stored credential only stays with the same host; a new host needs the token entered again
     const sameHost = (() => {
