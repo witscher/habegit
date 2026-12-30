@@ -6,7 +6,7 @@ import { listReposForUser, getUserByName, getRepoById, type Repo, type Issue, ty
 import * as S from "../lib/services";
 import { HttpError, repoStub, personFor } from "../lib/services";
 import { randomToken, sha256Hex, uuid, encrypt } from "../lib/crypto";
-import { dec, matchesAny } from "../git/util";
+import { matchesAny } from "../git/util";
 import { createToken } from "../lib/tokens";
 import { registerDeviceApi } from "./device";
 
@@ -29,12 +29,54 @@ api.use("*", async (c, next) => {
 
 registerDeviceApi(api);
 
-async function body<T = Record<string, unknown>>(c: C): Promise<T> {
+type Kind = "string" | "number" | "boolean" | "string[]" | "object[]";
+
+/**
+ * A JSON object whose listed fields have the given types; anything else is answered with 400.
+ * null means "not given", except for fields marked with "?" (null clears them).
+ */
+function checked(o: unknown, kinds: Record<string, Kind | `${Kind}?`>, where = ""): Record<string, unknown> {
+  if (typeof o !== "object" || o === null || Array.isArray(o)) throw new HttpError(400, `${where || "the JSON body"} must be an object`);
+  const b = { ...o } as Record<string, unknown>;
+  for (const [k, spec] of Object.entries(kinds)) {
+    const v = b[k];
+    const kind = spec.replace("?", "") as Kind;
+    if (v === undefined) continue;
+    if (v === null) {
+      if (!spec.endsWith("?")) delete b[k];
+      continue;
+    }
+    let ok: boolean;
+    if (kind === "string") {
+      ok = typeof v === "string" || typeof v === "number";
+      if (typeof v === "number") b[k] = String(v);
+    } else if (kind === "number") {
+      if (v === "" && spec.endsWith("?")) b[k] = null;
+      else if (typeof v === "string" && v.trim()) b[k] = Number(v);
+      ok = b[k] === null || (typeof b[k] === "number" && Number.isFinite(b[k]));
+    } else if (kind === "boolean") ok = typeof v === "boolean";
+    else ok = Array.isArray(v) && v.every((x) => (kind === "string[]" ? typeof x === "string" : typeof x === "object" && x !== null && !Array.isArray(x)));
+    if (!ok) throw new HttpError(400, `${where}${where ? "." : ""}${k} must be ${{ string: "a string", number: "a number", boolean: "true or false", "string[]": "a list of strings", "object[]": "a list of objects" }[kind]}`);
+  }
+  return b;
+}
+
+async function body<T = Record<string, unknown>>(c: C, kinds: Record<string, Kind | `${Kind}?`>): Promise<T> {
+  let o: unknown;
   try {
-    return (await c.req.json()) as T;
+    o = await c.req.json();
   } catch {
     throw new HttpError(400, "invalid JSON body");
   }
+  return checked(o, kinds) as T;
+}
+
+/** A whole number from the query string. */
+function queryInt(c: C, name: string): number | undefined {
+  const v = c.req.query(name);
+  if (!v) return undefined;
+  if (!/^\d{1,15}$/.test(v)) throw new HttpError(400, `${name} must be a non-negative whole number`);
+  return parseInt(v, 10);
 }
 
 async function requireUser(c: C, scope: "read" | "write" | "admin" = "read") {
@@ -149,11 +191,12 @@ api.get("/user/tokens", async (c) => {
 
 api.post("/user/tokens", async (c) => {
   const u = await requireAccountUser(c, "admin");
-  const b = await body<{ name: string; scope?: string; expires_days?: number; repos?: string[] }>(c);
+  const b = await body<{ name: string; scope?: string; expires_days?: number; repos?: string[] }>(c, { name: "string", scope: "string", expires_days: "number", repos: "string[]" });
+  if (b.expires_days !== undefined && b.expires_days <= 0) throw new HttpError(400, "expires_days must be greater than 0");
   const repoIds: string[] = [];
   for (const full of b.repos ?? []) {
     const [o, n] = full.split("/");
-    const rc = await loadRepo(c, o, n, "read");
+    const rc = await loadRepo(c, o, n ?? "", "read");
     repoIds.push(rc.repo.id);
   }
   const t = await createToken(c, u.id, b.name ?? "", b.scope ?? "write", b.expires_days ?? null, repoIds);
@@ -178,6 +221,7 @@ api.get("/repos", async (c) => {
   const q = c.req.query("q");
   const owner = c.req.query("owner");
   const ownerUser = owner ? await getUserByName(c.env, owner) : null;
+  if (owner && !ownerUser) return c.json([]);
   let repos = await listReposForUser(c.env, p.user, { q, ownerId: ownerUser?.id });
   repos = repos.filter((r) => tokenAllowsRepo(p, r));
   const readable = await readableRepoIds(c.env, p, repos);
@@ -186,7 +230,7 @@ api.get("/repos", async (c) => {
 
 api.post("/repos", async (c) => {
   const u = await requireUser(c, "write");
-  const b = await body<{ name: string; description?: string; visibility?: "public" | "private"; default_branch?: string; readme?: boolean; private_branches?: string[] }>(c);
+  const b = await body<{ name: string; description?: string; visibility?: "public" | "private"; default_branch?: string; readme?: boolean; private_branches?: string[] }>(c, { name: "string", description: "string", visibility: "string", default_branch: "string", readme: "boolean", private_branches: "string[]" });
   const repo = await S.createRepo(c.env, u, { name: b.name, description: b.description, visibility: b.visibility === "public" ? "public" : "private", defaultBranch: b.default_branch, readme: b.readme, privateBranches: b.private_branches });
   return c.json(repoJson(c.env, repo), 201);
 });
@@ -211,12 +255,12 @@ api.get("/repos/:o/:r", async (c) => {
 api.patch("/repos/:o/:r", async (c) => {
   await requireUser(c, "admin");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "admin");
-  const b = await body<{ description?: string; visibility?: string; default_branch?: string; private_branches?: string[]; archived?: boolean }>(c);
+  const b = await body<{ description?: string; visibility?: string; default_branch?: string; private_branches?: string[]; archived?: boolean }>(c, { description: "string", visibility: "string", default_branch: "string", private_branches: "string[]", archived: "boolean" });
   const sets: string[] = [];
   const binds: unknown[] = [];
   if (b.description !== undefined) sets.push("description = ?"), binds.push(b.description);
   if (b.visibility === "public" || b.visibility === "private") sets.push("visibility = ?"), binds.push(b.visibility);
-  if (b.private_branches) sets.push("private_branches = ?"), binds.push(JSON.stringify(b.private_branches.map(String)));
+  if (b.private_branches) sets.push("private_branches = ?"), binds.push(JSON.stringify(b.private_branches));
   if (b.archived !== undefined) sets.push("archived = ?"), binds.push(b.archived ? 1 : 0);
   if (b.default_branch) {
     const ok = await repoStub(c.env, rc.repo).rpcResolve("refs/heads/" + b.default_branch, []);
@@ -247,7 +291,7 @@ api.get("/repos/:o/:r/branches", async (c) => {
 api.post("/repos/:o/:r/branches", async (c) => {
   await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
-  const b = await body<{ name: string; from?: string }>(c);
+  const b = await body<{ name: string; from?: string }>(c, { name: "string", from: "string" });
   await S.assertDirectCommit(c.env, rc.repo, rc.level, String(b.name ?? ""));
   const stub = repoStub(c.env, rc.repo);
   const from = await stub.rpcResolve(b.from || rc.repo.default_branch, rc.hidden);
@@ -264,7 +308,13 @@ api.post("/repos/:o/:r/branches", async (c) => {
 api.delete("/repos/:o/:r/branches/*", async (c) => {
   await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
-  const name = decodeURIComponent(c.req.path.split("/branches/")[1]);
+  // everything after /repos/<owner>/<repo>/branches/ (the branch name may contain "/branches/" itself)
+  let name: string;
+  try {
+    name = decodeURIComponent(c.req.path.slice(c.req.path.indexOf("/repos/")).split("/").slice(5).join("/"));
+  } catch {
+    throw new HttpError(400, "malformed branch name");
+  }
   if (name === rc.repo.default_branch) throw new HttpError(400, "cannot delete the default branch");
   const stub = repoStub(c.env, rc.repo);
   const cur = await stub.rpcResolve("refs/heads/" + name, []);
@@ -273,7 +323,11 @@ api.delete("/repos/:o/:r/branches/*", async (c) => {
   const { matchesAny } = await import("../git/util");
   const rule = rules.find((r) => matchesAny("refs/heads/" + name, [r.pattern]));
   if (rule && !rule.allow_delete) throw new HttpError(403, "branch is protected");
-  await stub.rpcUpdateRef("refs/heads/" + name, cur, "0".repeat(40));
+  try {
+    await stub.rpcUpdateRef("refs/heads/" + name, cur, "0".repeat(40));
+  } catch (e) {
+    throw new HttpError(409, (e as Error).message);
+  }
   S.emit(c.env, waitUntil(c), { kind: "push", repoId: rc.repo.id, actorId: rc.p.user!.id, updates: [{ ref: "refs/heads/" + name, old: cur, new: "0".repeat(40) }] });
   return c.body(null, 204);
 });
@@ -303,18 +357,23 @@ api.get("/repos/:o/:r/contents", async (c) => {
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
   const oid = await resolveRef(c, rc, c.req.query("ref"));
   const path = (c.req.query("path") ?? "").replace(/^\/+/, "");
+  if (c.req.query("raw")) {
+    const s = await repoStub(c.env, rc.repo).rpcBlobStream(oid, path);
+    if (!s) throw new HttpError(404, "file not found");
+    return new Response(s.body.pipeThrough(new FixedLengthStream(s.size)), { headers: { "content-type": s.binary ? "application/octet-stream" : "text/plain; charset=utf-8" } });
+  }
   const b = await repoStub(c.env, rc.repo).rpcBlob(oid, path, 5_000_000);
   if (!b) throw new HttpError(404, "file not found");
-  if (c.req.query("raw")) return new Response(b.data, { headers: { "content-type": b.binary ? "application/octet-stream" : "text/plain; charset=utf-8" } });
   let content: string;
   let encoding: "utf-8" | "base64";
-  if (b.binary) {
+  // text in another encoding is sent as bytes too: decoding it as UTF-8 would lose characters
+  if (b.binary || !b.utf8) {
     let s = "";
     for (const x of b.data) s += String.fromCharCode(x);
     content = btoa(s);
     encoding = "base64";
   } else {
-    content = b.text ?? dec.decode(b.data);
+    content = b.mode === "160000" ? b.text! : new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }).decode(b.data);
     encoding = "utf-8";
   }
   return c.json({ commit: oid, path, oid: b.oid, size: b.size, truncated: b.truncated, encoding, content });
@@ -323,7 +382,9 @@ api.get("/repos/:o/:r/contents", async (c) => {
 api.put("/repos/:o/:r/contents", async (c) => {
   const u = await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
-  const b = await body<{ branch?: string; message: string; files: { path: string; content?: string; base64?: string; delete?: boolean; from_path?: string; executable?: boolean }[]; expected_head?: string; create_branch_from?: string }>(c);
+  const b = await body<{ branch?: string; message: string; files: { path: string; content?: string; base64?: string; delete?: boolean; from_path?: string; executable?: boolean }[]; expected_head?: string; create_branch_from?: string }>(c, { branch: "string", message: "string", files: "object[]", expected_head: "string", create_branch_from: "string" });
+  b.files = (b.files ?? []).map((f, i) => checked(f, { path: "string", content: "string", base64: "string", delete: "boolean", from_path: "string", executable: "boolean" }, `files[${i}]`) as typeof f);
+  if (!b.files.length || b.files.some((f) => !f.path)) throw new HttpError(400, "files must list at least one file, each with a path");
   const branch = b.branch || rc.repo.default_branch;
   await S.assertDirectCommit(c.env, rc.repo, rc.level, branch);
   const stub = repoStub(c.env, rc.repo);
@@ -338,7 +399,7 @@ api.put("/repos/:o/:r/contents", async (c) => {
       branch,
       expectedOid: b.expected_head ?? current,
       startFrom: start,
-      changes: (b.files ?? []).map((f) => ({ path: f.path, content: f.content, base64: f.base64, delete: f.delete, fromPath: f.from_path, executable: f.executable })),
+      changes: b.files.map((f) => ({ path: f.path, content: f.content, base64: f.base64, delete: f.delete, fromPath: f.from_path, executable: f.executable })),
       message: b.message || "Update files",
       author: personFor(u),
     });
@@ -352,7 +413,7 @@ api.put("/repos/:o/:r/contents", async (c) => {
 api.get("/repos/:o/:r/commits", async (c) => {
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
   const oid = await resolveRef(c, rc, c.req.query("ref"));
-  const r = await repoStub(c.env, rc.repo).rpcLog(oid, { path: c.req.query("path"), skip: parseInt(c.req.query("skip") ?? "0", 10), limit: parseInt(c.req.query("limit") ?? "30", 10) });
+  const r = await repoStub(c.env, rc.repo).rpcLog(oid, { path: c.req.query("path"), skip: queryInt(c, "skip") ?? 0, limit: queryInt(c, "limit") ?? 30 });
   return c.json({ commits: r.entries.map((e) => ({ oid: e.oid, summary: e.summary, message: e.message, author: e.author, committer: e.committer, parents: e.parents })), has_more: r.hasMore });
 });
 
@@ -383,7 +444,7 @@ api.get("/repos/:o/:r/tree-commits", async (c) => {
 });
 
 api.post("/markdown", async (c) => {
-  const b = await body<{ text: string; repo?: string }>(c);
+  const b = await body<{ text: string; repo?: string }>(c, { text: "string", repo: "string" });
   const { renderMarkdown } = await import("../ui/markdown");
   return c.json({ html: renderMarkdown(String(b.text ?? "").slice(0, 200000), b.repo ? { repoBase: "/" + b.repo } : {}) });
 });
@@ -402,14 +463,14 @@ function issueFilter(c: C): S.IssueFilter {
   return {
     state: (q.state as "open") ?? "open",
     label: q.label,
-    milestoneId: q.milestone === "none" ? "none" : q.milestone ? parseInt(q.milestone, 10) : undefined,
+    milestoneId: q.milestone === "none" ? "none" : queryInt(c, "milestone"),
     assignee: q.assignee,
     author: q.author,
     status: q.status,
     q: q.q,
     sort: q.sort as "created",
-    limit: Math.min(parseInt(q.limit ?? "50", 10), 200),
-    offset: parseInt(q.offset ?? "0", 10),
+    limit: Math.min(queryInt(c, "limit") ?? 50, 200),
+    offset: queryInt(c, "offset") ?? 0,
   };
 }
 
@@ -424,6 +485,11 @@ api.get("/repos/:o/:r/issues", async (c) => {
   const r = await S.listIssues(c.env, [rc.repo.id], issueFilter(c));
   return c.json({ total: r.total, issues: r.issues.map(issueJson) });
 });
+
+const ISSUE_FIELDS = {
+  title: "string", body: "string", labels: "string[]", assignee: "string?", milestone: "number?", milestone_id: "number?", status: "string", priority: "string",
+  start_date: "string?", due_date: "string?", estimate: "number?", state: "string", state_reason: "string",
+} as const;
 
 function issueInput(b: Record<string, unknown>): S.IssueInput {
   const i: S.IssueInput = {};
@@ -446,12 +512,9 @@ function issueInput(b: Record<string, unknown>): S.IssueInput {
 api.post("/repos/:o/:r/issues", async (c) => {
   const u = await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "public");
-  const b = await body(c);
-  const input = issueInput(b);
-  if (!atLeast(rc.level, "write")) {
-    // non-collaborators may open issues on public repos but not triage them
-    delete input.assignee, delete input.milestoneId, delete input.status, delete input.priority, delete input.labels;
-  }
+  const full = issueInput(await body(c, ISSUE_FIELDS));
+  // non-collaborators may open issues on public repos but not triage them
+  const input = atLeast(rc.level, "write") ? full : { title: full.title, body: full.body };
   const issue = await S.createIssue(c.env, rc.repo, u, input, waitUntil(c));
   return c.json(issueJson(issue), 201);
 });
@@ -470,14 +533,14 @@ api.get("/repos/:o/:r/issues/:n", async (c) => {
 api.patch("/repos/:o/:r/issues/:n", async (c) => {
   const u = await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
-  const issue = await S.updateIssue(c.env, rc.repo, u, parseInt(c.req.param("n"), 10), issueInput(await body(c)), waitUntil(c));
+  const issue = await S.updateIssue(c.env, rc.repo, u, parseInt(c.req.param("n"), 10), issueInput(await body(c, ISSUE_FIELDS)), waitUntil(c));
   return c.json(issueJson(issue));
 });
 
 api.post("/repos/:o/:r/issues/:n/move", async (c) => {
   const u = await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
-  const b = await body<{ status: string; position?: number }>(c);
+  const b = await body<{ status: string; position?: number }>(c, { status: "string", position: "number" });
   const issue = await S.moveIssue(c.env, rc.repo, u, parseInt(c.req.param("n"), 10), b.status, b.position ?? Date.now() / 1000, waitUntil(c));
   return c.json(issueJson(issue));
 });
@@ -487,7 +550,7 @@ api.post("/repos/:o/:r/issues/:n/comments", async (c) => {
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "public");
   const issue = await S.getIssue(c.env, rc.repo.id, parseInt(c.req.param("n"), 10));
   if (!issue) throw new HttpError(404, "issue not found");
-  const b = await body<{ body: string }>(c);
+  const b = await body<{ body: string }>(c, { body: "string" });
   const cm = await S.addComment(c.env, rc.repo, u, "issue", issue, b.body ?? "", waitUntil(c));
   return c.json({ id: cm.id, author: cm.author_name, body: cm.body, created_at: iso(cm.created_at) }, 201);
 });
@@ -506,7 +569,7 @@ async function commentRepo(c: C) {
 api.patch("/comments/:id", async (c) => {
   const u = await requireUser(c, "write");
   const { id, rc } = await commentRepo(c);
-  const b = await body<{ body: string }>(c);
+  const b = await body<{ body: string }>(c, { body: "string" });
   await S.editComment(c.env, u, rc.repo.id, id, b.body ?? "", atLeast(rc.level, "admin"));
   return c.json({ ok: true });
 });
@@ -526,7 +589,7 @@ api.get("/repos/:o/:r/labels", async (c) => {
 api.post("/repos/:o/:r/labels", async (c) => {
   await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
-  const b = await body<{ name: string; color?: string; description?: string }>(c);
+  const b = await body<{ name: string; color?: string; description?: string }>(c, { name: "string", color: "string", description: "string" });
   await S.upsertLabel(c.env, rc.repo.id, b);
   return c.json({ ok: true }, 201);
 });
@@ -538,7 +601,7 @@ api.get("/repos/:o/:r/milestones", async (c) => {
 api.post("/repos/:o/:r/milestones", async (c) => {
   await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
-  const b = await body<{ title: string; description?: string; start_date?: string; due_date?: string }>(c);
+  const b = await body<{ title: string; description?: string; start_date?: string; due_date?: string }>(c, { title: "string", description: "string", start_date: "string", due_date: "string" });
   const id = await S.upsertMilestone(c.env, rc.repo.id, { title: b.title, description: b.description, startDate: b.start_date, dueDate: b.due_date });
   return c.json(await S.getMilestone(c.env, rc.repo.id, id), 201);
 });
@@ -548,7 +611,7 @@ api.patch("/repos/:o/:r/milestones/:id", async (c) => {
   const id = parseInt(c.req.param("id"), 10);
   const cur = await S.getMilestone(c.env, rc.repo.id, id);
   if (!cur) throw new HttpError(404, "milestone not found");
-  const b = await body<{ title?: string; description?: string; start_date?: string | null; due_date?: string | null; state?: "open" | "closed" }>(c);
+  const b = await body<{ title?: string; description?: string; start_date?: string | null; due_date?: string | null; state?: "open" | "closed" }>(c, { title: "string", description: "string", start_date: "string?", due_date: "string?", state: "string" });
   await S.upsertMilestone(c.env, rc.repo.id, {
     id,
     title: b.title ?? cur.title,
@@ -582,7 +645,8 @@ api.get("/repos/:o/:r/merge_requests", async (c) => {
 api.post("/repos/:o/:r/merge_requests", async (c) => {
   const u = await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
-  const b = await body<{ title: string; body?: string; source_branch: string; target_branch?: string; draft?: boolean }>(c);
+  const b = await body<{ title: string; body?: string; source_branch: string; target_branch?: string; draft?: boolean }>(c, { title: "string", body: "string", source_branch: "string", target_branch: "string", draft: "boolean" });
+  if (!b.source_branch) throw new HttpError(400, "source_branch is required");
   const mr = await S.createMR(c.env, rc.repo, u, { title: b.title, body: b.body, source: b.source_branch, target: b.target_branch, draft: b.draft }, rc.hidden, waitUntil(c));
   return c.json({ ...mrJson(mr), web_url: `${c.env.PUBLIC_URL}/${rc.repo.owner}/${rc.repo.name}/merge_requests/${mr.number}` }, 201);
 });
@@ -603,6 +667,11 @@ api.get("/repos/:o/:r/merge_requests/:n", async (c) => {
     if (c.req.query("diff") !== "0") diff = await stub.rpcDiff(compare.mergeBase, src, { maxBytes: 800_000 });
   }
   const comments = await S.listComments(c.env, "mr", mr.id);
+  const merged = await S.mergedChanges(c.env, rc.repo, mr, comments);
+  if (merged) {
+    compare = merged.cmp;
+    if (c.req.query("diff") !== "0") diff = await stub.rpcDiff(compare.mergeBase, merged.head, { maxBytes: 800_000 });
+  }
   return c.json({
     ...mrJson(mr),
     web_url: `${c.env.PUBLIC_URL}/${rc.repo.owner}/${rc.repo.name}/merge_requests/${mr.number}`,
@@ -616,7 +685,7 @@ api.get("/repos/:o/:r/merge_requests/:n", async (c) => {
 api.patch("/repos/:o/:r/merge_requests/:n", async (c) => {
   const u = await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
-  const b = await body<{ title?: string; body?: string; state?: "open" | "closed"; draft?: boolean; target_branch?: string }>(c);
+  const b = await body<{ title?: string; body?: string; state?: "open" | "closed"; draft?: boolean; target_branch?: string }>(c, { title: "string", body: "string", state: "string", draft: "boolean", target_branch: "string" });
   const mr = await S.updateMR(c.env, rc.repo, u, parseInt(c.req.param("n"), 10), { title: b.title, body: b.body, state: b.state, draft: b.draft, target: b.target_branch }, waitUntil(c));
   return c.json(mrJson(mr));
 });
@@ -626,15 +695,15 @@ api.post("/repos/:o/:r/merge_requests/:n/comments", async (c) => {
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "read");
   const mr = await S.getMR(c.env, rc.repo.id, parseInt(c.req.param("n"), 10));
   if (!mr || S.mrHidden(mr, rc.hidden)) throw new HttpError(404, "merge request not found");
-  const b = await body<{ body: string; path?: string; line?: number; side?: "old" | "new" }>(c);
-  const cm = await S.addComment(c.env, rc.repo, u, "mr", mr, b.body ?? "", waitUntil(c), b.path && b.line ? { path: b.path, line: b.line, side: b.side ?? "new", commit: mr.head_oid ?? undefined } : undefined);
+  const b = await body<{ body: string; path?: string; line?: number; side?: "old" | "new" }>(c, { body: "string", path: "string", line: "number", side: "string" });
+  const cm = await S.addComment(c.env, rc.repo, u, "mr", mr, b.body ?? "", waitUntil(c), b.path && b.line ? { path: b.path, line: b.line, side: b.side === "old" ? "old" : "new", commit: mr.head_oid ?? undefined } : undefined);
   return c.json({ id: cm.id, author: cm.author_name, body: cm.body, created_at: iso(cm.created_at) }, 201);
 });
 
 api.post("/repos/:o/:r/merge_requests/:n/merge", async (c) => {
   const u = await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
-  const b = await body<{ method?: "merge" | "squash" | "ff"; message?: string; delete_branch?: boolean }>(c);
+  const b = await body<{ method?: "merge" | "squash" | "ff"; message?: string; delete_branch?: boolean }>(c, { method: "string", message: "string", delete_branch: "boolean" });
   const mr = await S.getMR(c.env, rc.repo.id, parseInt(c.req.param("n"), 10));
   if (!mr || S.mrHidden(mr, rc.hidden)) throw new HttpError(404, "merge request not found");
   const rules = await import("../lib/db").then((m) => m.getBranchRules(c.env, rc.repo.id));

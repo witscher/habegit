@@ -73,7 +73,7 @@ export function registerDeviceApi(api: Hono<AppEnv>) {
     let b: Record<string, unknown> = {};
     try {
       const ct = c.req.header("content-type") ?? "";
-      if (ct.includes("json")) b = await c.req.json();
+      if (ct.includes("json")) b = ((await c.req.json()) as typeof b | null) ?? {};
       else if (ct.includes("form")) b = Object.fromEntries((await c.req.formData()).entries());
     } catch {}
     const t = now();

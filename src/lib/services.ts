@@ -85,12 +85,12 @@ export async function createRepo(
   owner: User,
   opts: { name: string; description?: string; visibility?: "public" | "private"; defaultBranch?: string; readme?: boolean; privateBranches?: string[] },
 ): Promise<Repo> {
-  const name = opts.name.trim();
+  const name = (opts.name ?? "").trim();
   if (!validRepoName(name)) throw new HttpError(400, "Invalid repository name (letters, digits, . _ - ; must not end with .git)");
   if (await getRepo(env, owner.username, name)) throw new HttpError(409, "A repository with this name already exists");
   const id = uuid();
   const branch = (opts.defaultBranch || "main").trim();
-  if (!/^[A-Za-z0-9._\/-]+$/.test(branch)) throw new HttpError(400, "Invalid branch name");
+  if (!validBranchName(branch)) throw new HttpError(400, "Invalid branch name");
   const t = now();
   await env.DB.prepare(
     "INSERT INTO repos (id, owner_id, name, description, visibility, default_branch, private_branches, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -315,7 +315,8 @@ function checkRange(start: string | null, due: string | null) {
 
 function normDate(d: string | null | undefined): string | null {
   if (!d) return null;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) throw new HttpError(400, "dates must be YYYY-MM-DD");
+  const t = /^\d{4}-\d{2}-\d{2}$/.test(d) ? Date.parse(d + "T00:00:00Z") : NaN;
+  if (Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== d) throw new HttpError(400, "dates must be valid and written YYYY-MM-DD");
   return d;
 }
 
@@ -329,10 +330,10 @@ export async function createIssue(env: Env, repo: Repo, actor: User | null, inpu
   await checkMilestone(env, repo.id, input.milestoneId);
   checkRange(normDate(input.startDate), normDate(input.dueDate));
   const res = await env.DB.prepare(
-    `INSERT INTO issues (repo_id, number, title, body, status, priority, position, author_id, assignee_id, milestone_id, start_date, due_date, estimate, created_at, updated_at)
-     VALUES (?, (SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE repo_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, number`,
+    `INSERT INTO issues (repo_id, number, title, body, status, priority, position, author_id, assignee_id, milestone_id, start_date, due_date, estimate, created_at, updated_at, state, state_reason, closed_at)
+     VALUES (?, (SELECT COALESCE(MAX(number), 0) + 1 FROM issues WHERE repo_id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id, number`,
   )
-    .bind(repo.id, repo.id, title, input.body ?? "", status, priority, t, actor?.id ?? null, assigneeId, input.milestoneId ?? null, normDate(input.startDate), normDate(input.dueDate), input.estimate ?? null, t, t)
+    .bind(repo.id, repo.id, title, input.body ?? "", status, priority, t, actor?.id ?? null, assigneeId, input.milestoneId ?? null, normDate(input.startDate), normDate(input.dueDate), input.estimate ?? null, t, t, ...(status === "done" ? ["closed", "completed", t] : ["open", null, null]))
     .first<{ id: number; number: number }>();
   const labels = await resolveLabels(env, repo.id, input.labels ?? []);
   if (labels.length) await env.DB.batch(labels.map((l) => env.DB.prepare("INSERT OR IGNORE INTO issue_labels (issue_id, label_id) VALUES (?, ?)").bind(res!.id, l.id)));
@@ -458,6 +459,7 @@ export async function editComment(env: Env, actor: User, repoId: string, id: num
   const c = await env.DB.prepare("SELECT * FROM comments WHERE id = ? AND repo_id = ?").bind(id, repoId).first<Comment>();
   if (!c) throw new HttpError(404, "comment not found");
   if (c.author_id !== actor.id && !isAdmin) throw new HttpError(403, "not your comment");
+  if (!body.trim()) throw new HttpError(400, "comment body is required");
   await env.DB.prepare("UPDATE comments SET body = ?, updated_at = ? WHERE id = ?").bind(body, now(), id).run();
 }
 
@@ -480,8 +482,9 @@ export async function listLabels(env: Env, repoId: string) {
 }
 
 export async function upsertLabel(env: Env, repoId: string, input: { id?: number; name: string; color?: string; description?: string }) {
-  const name = input.name.trim();
+  const name = (input.name ?? "").trim();
   if (!name) throw new HttpError(400, "label name required");
+  if (input.id && (await env.DB.prepare("SELECT 1 FROM labels WHERE repo_id = ? AND name = ? AND id != ?").bind(repoId, name, input.id).first())) throw new HttpError(409, `A label named '${name}' already exists`);
   const color = /^#[0-9a-fA-F]{6}$/.test(input.color ?? "") ? input.color! : "#8b949e";
   if (input.id) await env.DB.prepare("UPDATE labels SET name = ?, color = ?, description = ? WHERE id = ? AND repo_id = ?").bind(name, color, input.description ?? "", input.id, repoId).run();
   else await env.DB.prepare("INSERT INTO labels (repo_id, name, color, description) VALUES (?, ?, ?, ?) ON CONFLICT(repo_id, name) DO UPDATE SET color = excluded.color, description = excluded.description").bind(repoId, name, color, input.description ?? "").run();
@@ -510,8 +513,9 @@ export async function getMilestone(env: Env, repoId: string, id: number) {
 }
 
 export async function upsertMilestone(env: Env, repoId: string, input: { id?: number; title: string; description?: string; startDate?: string | null; dueDate?: string | null; state?: "open" | "closed" }) {
-  const title = input.title.trim();
+  const title = (input.title ?? "").trim();
   if (!title) throw new HttpError(400, "title required");
+  if (input.state !== undefined && input.state !== "open" && input.state !== "closed") throw new HttpError(400, "state must be 'open' or 'closed'");
   const sd = normDate(input.startDate);
   const dd = normDate(input.dueDate);
   if (sd && dd && sd > dd) throw new HttpError(400, "start date must be before due date");
