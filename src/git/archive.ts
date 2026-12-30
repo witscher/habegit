@@ -26,7 +26,7 @@ function header(name: string, size: number, mode: number, type: string, mtime: n
   return h;
 }
 
-function paxHeader(path: string, mtime: number): Uint8Array[] {
+function paxHeader(path: string, linkpath: string, mtime: number): Uint8Array[] {
   const rec = (k: string, v: string) => {
     const body = ` ${k}=${v}\n`;
     let len = enc.encode(body).length;
@@ -34,7 +34,10 @@ function paxHeader(path: string, mtime: number): Uint8Array[] {
     if (String(len).length !== String(len - String(len).length).length) len++;
     return `${len}${body}`;
   };
-  const data = enc.encode(rec("path", path));
+  // names and link targets that do not fit into the 100 bytes of the plain header
+  const long = (s: string) => enc.encode(s).length > 99;
+  if (!long(path) && !long(linkpath)) return [];
+  const data = enc.encode((long(path) ? rec("path", path) : "") + (long(linkpath) ? rec("linkpath", linkpath) : ""));
   return [header("././@PaxHeader", data.length, 0o644, "x", mtime), data, new Uint8Array((512 - (data.length % 512)) % 512)];
 }
 
@@ -51,10 +54,10 @@ export async function archive(store: RepoStore, commit: string, prefix: string):
           const [path, mode, oid] = pending.shift()!;
           const o = await store.getObject(oid);
           if (!o) continue;
-          const parts: Uint8Array[] = [];
-          if (enc.encode(path).length > 99) parts.push(...paxHeader(path, mtime));
+          const link = isSymlinkMode(mode) ? new TextDecoder().decode(o.data) : "";
+          const parts = paxHeader(path, link, mtime);
           if (isSymlinkMode(mode)) {
-            parts.push(header(path.slice(0, 99), 0, 0o777, "2", mtime, new TextDecoder().decode(o.data).slice(0, 99)));
+            parts.push(header(path.slice(0, 99), 0, 0o777, "2", mtime, link.slice(0, 99)));
           } else {
             parts.push(header(path.slice(0, 99), o.data.length, mode === "100755" ? 0o755 : 0o644, "0", mtime), o.data, new Uint8Array((512 - (o.data.length % 512)) % 512));
           }
