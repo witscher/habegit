@@ -41,7 +41,8 @@ export function personFor(user: User | null, fallback = "habegit"): Person {
  * merge request unless the caller is a repository admin.
  */
 export async function assertDirectCommit(env: Env, repo: Repo, level: Level, branch: string) {
-  if (!validBranchName(branch)) throw new HttpError(400, "Invalid branch name");
+  // a branch that was pushed with git may have a name this rule does not allow for new ones
+  if (!validBranchName(branch) && !(await repoStub(env, repo).rpcRefs([])).branches.some((b) => b.name === branch)) throw new HttpError(400, "Invalid branch name");
   const rule = (await getBranchRules(env, repo.id)).find((r) => matchesAny("refs/heads/" + branch, [r.pattern]));
   if (rule?.require_mr && !atLeast(level, "admin")) throw new HttpError(403, `protected branch '${branch}': changes must go through a merge request`);
 }

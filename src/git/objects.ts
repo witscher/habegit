@@ -21,6 +21,7 @@ export interface TreeEntry {
   mode: string; // "100644", "100755", "40000", "120000", "160000"
   name: string;
   oid: string;
+  raw?: Uint8Array; // name bytes when they are not valid UTF-8 (name then shows them as \xNN)
 }
 
 export interface Tag {
@@ -38,7 +39,9 @@ export function parsePerson(s: string): Person {
 }
 
 export function formatPerson(p: Person): string {
-  return `${p.name} <${p.email}> ${p.time} ${p.tz}`;
+  // these characters end the field early and make the commit invalid; git drops them too
+  const clean = (s: string) => s.replace(/[<>\x00-\x1f]/g, " ").replace(/\s+/g, " ").trim();
+  return `${clean(p.name) || "unknown"} <${clean(p.email)}> ${p.time} ${p.tz}`;
 }
 
 function parseHeaders(text: string): { headers: [string, string][]; message: string } {
@@ -106,6 +109,19 @@ export function serializeTag(t: Tag): Uint8Array {
   return enc.encode(s);
 }
 
+const nameDec = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** File names are bytes in git. Names that are not UTF-8 keep their bytes, or rewriting the tree would rename (or merge) files. */
+function entryName(b: Uint8Array): { name: string; raw?: Uint8Array } {
+  try {
+    return { name: nameDec.decode(b) };
+  } catch {
+    let name = "";
+    for (const x of b) name += x < 0x80 ? String.fromCharCode(x) : "\\x" + x.toString(16);
+    return { name, raw: b.slice() };
+  }
+}
+
 export function parseTree(data: Uint8Array): TreeEntry[] {
   const out: TreeEntry[] = [];
   let i = 0;
@@ -114,16 +130,17 @@ export function parseTree(data: Uint8Array): TreeEntry[] {
     const nul = data.indexOf(0, sp);
     if (sp < 0 || nul < 0) throw new Error("corrupt tree");
     const mode = dec.decode(data.subarray(i, sp));
-    const name = dec.decode(data.subarray(sp + 1, nul));
+    const name = entryName(data.subarray(sp + 1, nul));
     const oid = toHex(data.subarray(nul + 1, nul + 21));
-    out.push({ mode: mode.padStart(mode === "40000" ? 5 : 6, "0"), name, oid });
+    out.push({ mode: mode.padStart(mode === "40000" ? 5 : 6, "0"), ...name, oid });
     i = nul + 21;
   }
   return out;
 }
 
-function treeSortKey(e: TreeEntry): string {
-  return e.mode === "40000" || e.mode === "040000" ? e.name + "/" : e.name;
+function treeSortKey(e: TreeEntry): Uint8Array {
+  const name = e.raw ?? enc.encode(e.name);
+  return isTreeMode(e.mode) ? concat([name, enc.encode("/")]) : name;
 }
 
 function compareBytes(a: Uint8Array, b: Uint8Array): number {
@@ -134,12 +151,12 @@ function compareBytes(a: Uint8Array, b: Uint8Array): number {
 
 export function serializeTree(entries: TreeEntry[]): Uint8Array {
   // git orders entries by the bytes of the UTF-8 name (trees with a trailing "/")
-  const keyed = entries.map((e) => ({ e, k: enc.encode(treeSortKey(e)) }));
+  const keyed = entries.map((e) => ({ e, k: treeSortKey(e) }));
   const sorted = keyed.sort((a, b) => compareBytes(a.k, b.k)).map((x) => x.e);
   const parts: Uint8Array[] = [];
   for (const e of sorted) {
     const mode = e.mode === "040000" ? "40000" : e.mode;
-    parts.push(enc.encode(`${mode} ${e.name}\0`));
+    parts.push(enc.encode(mode + " "), e.raw ?? enc.encode(e.name), new Uint8Array(1));
     parts.push(fromHex(e.oid));
   }
   return concat(parts);

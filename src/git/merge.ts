@@ -2,7 +2,7 @@ import { merge as diff3 } from "node-diff3";
 import type { RepoStore } from "./store";
 import { GitError } from "./store";
 import { serializeTree, serializeCommit, parseTree, isTreeMode, isSubmoduleMode, isSymlinkMode, type TreeEntry, type Person } from "./objects";
-import { hashObject, enc, dec, isBinary, ZERO_OID, validBranchName } from "./util";
+import { hashObject, enc, isBinary, ZERO_OID, validBranchName } from "./util";
 
 type Entry = { mode: string; oid: string };
 
@@ -45,12 +45,14 @@ async function mergeBlobs(m: MergeCtx, path: string, b: Entry | undefined, o: En
     m.conflicts.push(path);
     return null;
   }
-  const r = diff3(splitLines(dec.decode(od)), splitLines(dec.decode(bd)), splitLines(dec.decode(td)), { excludeFalseConflicts: true } as never);
+  // compare bytes (latin1 maps every byte to one character), so a BOM or another encoding survives the merge
+  const lines = (d: Uint8Array) => splitLines(Buffer.from(d.buffer, d.byteOffset, d.byteLength).toString("latin1"));
+  const r = diff3(lines(od), lines(bd), lines(td), { excludeFalseConflicts: true } as never);
   if (r.conflict) {
     m.conflicts.push(path);
     return null;
   }
-  const merged = enc.encode((r.result as string[]).join(""));
+  const merged = new Uint8Array(Buffer.from((r.result as string[]).join(""), "latin1"));
   const mode = o.mode === t.mode ? o.mode : b && o.mode === b.mode ? t.mode : o.mode;
   return { mode, oid: await putBlob(m, merged) };
 }
@@ -80,12 +82,8 @@ async function mergeTrees(m: MergeCtx, base: string | null, ours: string | null,
       const ot = o && isTreeMode(o.mode);
       const tt = t && isTreeMode(t.mode);
       if ((ot || !o) && (tt || !t) && (ot || tt)) {
-        // tree vs tree (or deleted)
-        if (!o || !t) {
-          m.conflicts.push(path + "/ (modify/delete)");
-          continue;
-        }
-        const sub = await mergeTrees(m, bt ? b!.oid : null, o.oid, t.oid, path + "/");
+        // tree vs tree (or deleted: only the files the other side changed conflict)
+        const sub = await mergeTrees(m, bt ? b!.oid : null, o?.oid ?? null, t?.oid ?? null, path + "/");
         res = sub ? { mode: "40000", oid: sub } : undefined;
       } else if (o && t && !ot && !tt) {
         res = await mergeBlobs(m, path, b && !bt ? b : undefined, o, t);
@@ -95,7 +93,7 @@ async function mergeTrees(m: MergeCtx, base: string | null, ours: string | null,
         continue;
       }
     }
-    if (res) out.push({ name, mode: res.mode, oid: res.oid });
+    if (res) out.push({ name, mode: res.mode, oid: res.oid, raw: (b ?? o ?? t)!.raw });
   }
   if (!out.length && prefix) return null;
   return putTree(m, out);
@@ -165,6 +163,7 @@ export interface FileChange {
   delete?: boolean;
   executable?: boolean;
   fromPath?: string; // move/rename
+  create?: boolean; // fail when the path already exists
 }
 
 export interface CommitFilesArgs {
@@ -185,13 +184,13 @@ function b64decode(s: string): Uint8Array {
 
 function validPath(p: string) {
   const parts = p.split("/");
-  return p.length > 0 && !p.startsWith("/") && parts.every((x) => x && x !== "." && x !== ".." && x !== ".git");
+  return p.length > 0 && !p.startsWith("/") && !p.includes("\0") && parts.every((x) => x && x !== "." && x !== ".." && x !== ".git");
 }
 
 export async function commitFiles(store: RepoStore, a: CommitFilesArgs): Promise<{ oid: string }> {
-  if (!validBranchName(a.branch)) throw new GitError("invalid branch name");
   const ref = "refs/heads/" + a.branch;
   const current = store.getRef(ref);
+  if (!current && !validBranchName(a.branch)) throw new GitError("invalid branch name");
   if ((current ?? null) !== (a.expectedOid ?? null)) {
     if (!(current === null && a.expectedOid === null)) throw new GitError("branch has moved since you started editing; reload and retry");
   }
@@ -256,21 +255,23 @@ export async function commitFiles(store: RepoStore, a: CommitFilesArgs): Promise
     const name = parts.pop()!;
     const dir = (await getDir(parts, true))!;
     const existing = dir.entries.get(name);
-    if (existing && isTreeMode(existing.mode)) throw new GitError(`'${ch.path}' is a directory`);
+    if ((existing && isTreeMode(existing.mode)) || dir.children.get(name)?.dirty) throw new GitError(`'${ch.path}' is a directory`);
+    if (existing && (ch.create || prev)) throw new GitError(`'${ch.path}' already exists`);
+    if (existing && isSubmoduleMode(existing.mode)) throw new GitError(`'${ch.path}' is a submodule`);
     let oid: string;
     if (ch.content !== undefined) oid = await store.putObject("blob", enc.encode(ch.content));
     else if (ch.base64 !== undefined) oid = await store.putObject("blob", b64decode(ch.base64));
     else if (prev) oid = prev.oid;
     else throw new GitError("no content for " + ch.path);
     const mode = ch.executable === undefined ? existing?.mode ?? prev?.mode ?? "100644" : ch.executable ? "100755" : "100644";
-    dir.entries.set(name, { name, mode, oid });
+    dir.entries.set(name, { name, mode, oid, raw: existing?.raw });
     await markDirty(parts);
   }
   const write = async (node: Node): Promise<string | null> => {
     for (const [name, child] of node.children) {
       if (!child.dirty) continue;
       const oid = await write(child);
-      if (oid) node.entries.set(name, { name, mode: "40000", oid });
+      if (oid) node.entries.set(name, { name, mode: "40000", oid, raw: node.entries.get(name)?.raw });
       else node.entries.delete(name);
     }
     if (!node.entries.size && node !== root) return null;
