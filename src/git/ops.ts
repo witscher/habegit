@@ -248,6 +248,32 @@ export async function diffCommits(store: RepoStore, base: string | null, head: s
   return diffTrees(store, bi?.tree ?? null, hi.tree, opts);
 }
 
+/** For files that are too different for a line diff in reasonable time: everything between the first and the last change replaced. */
+export function replacedHunk(oldText: string, newText: string, context: number) {
+  const lines = (s: string) => s.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const a = lines(oldText);
+  const b = lines(newText);
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let ea = a.length;
+  let eb = b.length;
+  while (ea > start && eb > start && a[ea - 1] === b[eb - 1]) ea--, eb--;
+  const from = Math.max(0, start - context);
+  const after = a.slice(ea, ea + context);
+  const oldLines = ea + after.length - from;
+  const newLines = eb + after.length - from;
+  const mark = (t: string, ls: string[]) => ls.map((l) => t + l.replace(/\n$/, ""));
+  return [
+    {
+      oldStart: from + 1,
+      newStart: from + 1,
+      oldLines,
+      newLines,
+      lines: [...mark(" ", a.slice(from, start)), ...mark("-", a.slice(start, ea)), ...mark("+", b.slice(start, eb)), ...mark(" ", after)],
+    },
+  ];
+}
+
 export async function diffTrees(store: RepoStore, baseTree: string | null, headTree: string, opts: { maxFiles?: number; maxBytes?: number; context?: number; paths?: string[] }) {
   const changes: { path: string; a?: FlatEntry; b?: FlatEntry }[] = [];
   await treeChanges(store, baseTree, headTree, "", changes);
@@ -265,6 +291,7 @@ export async function diffTrees(store: RepoStore, baseTree: string | null, headT
   }
   const maxFiles = opts.maxFiles ?? 300;
   let budget = opts.maxBytes ?? 2_000_000;
+  let work = 1e8; // the diff takes time in proportion to (changed lines)²; this is a few seconds
   const files: FileDiff[] = [];
   let totalAdd = 0;
   let totalDel = 0;
@@ -315,8 +342,9 @@ export async function diffTrees(store: RepoStore, baseTree: string | null, headT
     }
     const sa = dec.decode(da);
     const sb = dec.decode(db);
-    const patch = structuredPatch(oldPath ?? c.path, c.path, sa, sb, "", "", { context: opts.context ?? 3 });
-    for (const h of patch.hunks) {
+    const context = opts.context ?? 3;
+    const patch = structuredPatch(oldPath ?? c.path, c.path, sa, sb, "", "", { context, maxEditLength: Math.max(1000, Math.floor(Math.sqrt(work))) });
+    for (const h of patch?.hunks ?? replacedHunk(sa, sb, context)) {
       let o = h.oldStart;
       let n = h.newStart;
       const lines: DiffLine[] = [];
@@ -334,6 +362,7 @@ export async function diffTrees(store: RepoStore, baseTree: string | null, headT
       }
       fd.hunks.push({ header: `@@ -${h.oldStart},${h.oldLines} +${h.newStart},${h.newLines} @@`, oldStart: h.oldStart, newStart: h.newStart, lines });
     }
+    work -= 4 * Math.min(fd.additions, fd.deletions) ** 2;
     totalAdd += fd.additions;
     totalDel += fd.deletions;
     const cost = sa.length + sb.length;
