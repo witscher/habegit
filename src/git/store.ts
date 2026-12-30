@@ -629,15 +629,22 @@ export class RepoStore extends DurableObject<Env> {
     const depthOf = new Map<string, number>();
     const shallow = new Set<string>();
     let frontier: string[] = [];
-    if (opts.deepenRelative && clientShallow.size) {
-      for (const s of clientShallow) if (await this.commitInfo(s)) {
-        depthOf.set(s, 0);
-        frontier.push(s);
+    // --deepen=N counts from the client's current boundary (only the part the wants can reach), not from the wants
+    const relative = !!opts.deepenRelative && !!opts.depth;
+    if (relative) {
+      for (const s of clientShallow) {
+        if (!(await this.commitInfo(s))) continue;
+        for (const w of wantCommits) if (await this.isAncestor(s, w)) {
+          depthOf.set(s, 0);
+          frontier.push(s);
+          break;
+        }
       }
-    }
-    for (const w of wantCommits) if (!depthOf.has(w)) {
-      depthOf.set(w, opts.deepenRelative && clientShallow.size ? 0 : 1);
-      frontier.push(w);
+    } else {
+      for (const w of wantCommits) if (!depthOf.has(w)) {
+        depthOf.set(w, 1);
+        frontier.push(w);
+      }
     }
     const limit = opts.depth ?? Infinity;
     const D = new Set<string>(frontier);
@@ -675,6 +682,19 @@ export class RepoStore extends DurableObject<Env> {
         if (cut) shallow.add(c);
       }
       frontier = next;
+    }
+    if (relative) {
+      // everything the wants reach down to the new boundary
+      D.clear();
+      const walk = [...wantCommits];
+      while (walk.length) {
+        const c = walk.pop()!;
+        if (D.has(c)) continue;
+        const info = await this.commitInfo(c);
+        if (!info) continue;
+        D.add(c);
+        if (!shallow.has(c)) walk.push(...info.parents);
+      }
     }
     // what the client already has (not crossing its shallow boundary), restricted to D
     const U = new Set<string>();
