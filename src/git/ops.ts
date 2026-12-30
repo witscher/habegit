@@ -2,7 +2,7 @@ import { structuredPatch } from "diff";
 import type { RepoStore } from "./store";
 import { GitError } from "./store";
 import { parseTag, isTreeMode, isSubmoduleMode, isSymlinkMode, type TreeEntry, type Person } from "./objects";
-import { dec, isBinary, matchesAny, MaxHeap, ZERO_OID } from "./util";
+import { dec, isBinary, isUtf8, matchesAny, MaxHeap, ZERO_OID } from "./util";
 export { merge, mergeCheck, commitFiles, type MergeArgs, type CommitFilesArgs } from "./merge";
 export { importFromRemote, pushMirror } from "./client";
 export { archive } from "./archive";
@@ -78,7 +78,7 @@ export async function blobByOid(store: RepoStore, oid: string, maxBytes: number)
   const binary = isBinary(o.data);
   const truncated = o.data.length > maxBytes;
   const data = truncated ? o.data.subarray(0, maxBytes) : o.data;
-  return { oid, size: o.data.length, binary, truncated, data: data.slice(), text: binary ? null : dec.decode(data) };
+  return { oid, size: o.data.length, binary, truncated, data: data.slice(), text: binary ? null : dec.decode(data), utf8: !binary && isUtf8(data, truncated) };
 }
 
 export async function blobAt(store: RepoStore, commit: string, path: string, maxBytes: number) {
@@ -86,9 +86,27 @@ export async function blobAt(store: RepoStore, commit: string, path: string, max
   if (!info) throw new GitError("unknown commit");
   const e = await resolvePath(store, info.tree, path);
   if (!e || isTreeMode(e.mode)) return null;
-  if (isSubmoduleMode(e.mode)) return { oid: e.oid, mode: e.mode, size: 0, binary: false, truncated: false, data: new Uint8Array(0), text: `Submodule at ${e.oid}` };
+  if (isSubmoduleMode(e.mode)) return { oid: e.oid, mode: e.mode, size: 0, binary: false, truncated: false, data: new Uint8Array(0), text: `Submodule at ${e.oid}`, utf8: true };
   const b = await blobByOid(store, e.oid, maxBytes);
   return b ? { ...b, mode: e.mode } : null;
+}
+
+/** Raw file content as a stream: an RPC result is limited to 32 MB, a stream is not. */
+export async function blobStream(store: RepoStore, commit: string, path: string) {
+  const info = await store.commitInfo(commit);
+  const e = info && (await resolvePath(store, info.tree, path));
+  if (!e || isTreeMode(e.mode) || isSubmoduleMode(e.mode)) return null;
+  const o = await store.getObject(e.oid);
+  if (!o || o.type !== "blob") return null;
+  const data = o.data;
+  let pos = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      if (pos < data.length) c.enqueue(data.slice(pos, (pos += 1 << 20)));
+      if (pos >= data.length) c.close();
+    },
+  });
+  return { size: data.length, binary: isBinary(data), body };
 }
 
 export interface LogEntry {

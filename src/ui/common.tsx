@@ -124,7 +124,8 @@ export async function splitRefPath(v: RV, rest: string): Promise<{ ref: string; 
 
 export function pathAfter(c: C, marker: string): string {
   const p = c.req.path;
-  const idx = p.indexOf(marker);
+  // after /owner/repo: a repository may itself be called "tree" or "raw"
+  const idx = p.indexOf(marker, p.split("/").slice(0, 3).join("/").length);
   return idx < 0 ? "" : p.slice(idx + marker.length);
 }
 

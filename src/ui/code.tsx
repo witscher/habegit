@@ -420,7 +420,7 @@ async function blobView(v: RV, ref: string, oid: string, path: string) {
             <a class="btn sm" href={`${v.base}/commits/${encPath(ref)}/${encPath(path)}`}>
               <Icon name="history" /> History
             </a>
-            {v.canWrite && isBranch && !b.binary ? (
+            {v.canWrite && isBranch && editable({ ...b, truncated: b.size > 5_000_000 }) ? (
               <a class="btn sm" href={`${v.base}/edit/${encPath(ref)}/${encPath(path)}`} title="Edit this file">
                 <Icon name="pencil" />
               </a>
@@ -447,7 +447,7 @@ function mimeFor(path: string, binary: boolean) {
 }
 
 async function rawView(v: RV, ref: string, oid: string, path: string) {
-  const b = await repoStub(v.c.env, v.rc.repo).rpcBlob(oid, path, 100_000_000);
+  const b = await repoStub(v.c.env, v.rc.repo).rpcBlobStream(oid, path);
   if (!b) throw new HttpError(404, "File not found");
   const headers: Record<string, string> = {
     "content-type": mimeFor(path, b.binary),
@@ -455,17 +455,25 @@ async function rawView(v: RV, ref: string, oid: string, path: string) {
     "content-security-policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
     "cache-control": oid === ref ? "public, max-age=31536000, immutable" : "no-cache",
   };
-  if (v.c.req.query("download")) headers["content-disposition"] = `attachment; filename="${path.split("/").pop()!.replace(/"/g, "")}"`;
-  return new Response(b.data, { headers });
+  if (v.c.req.query("download")) {
+    const file = path.split("/").pop()!;
+    // header values are ASCII; filename* carries the real name
+    headers["content-disposition"] = `attachment; filename="${file.replace(/[^\x20-\x7e]|["\\%]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(file).replace(/['()*]/g, (x) => "%" + x.charCodeAt(0).toString(16))}`;
+  }
+  return new Response(b.body.pipeThrough(new FixedLengthStream(b.size)), { headers });
 }
 
 // ------------------------------------------------------------------ editor
+/** Only files the text field can hold without losing content. */
+const editable = (b: { mode: string; binary: boolean; truncated: boolean; utf8: boolean }) => !b.binary && !b.truncated && b.utf8 && b.mode !== "160000";
+
 async function editorPage(v: RV, mode: "edit" | "new" | "delete" | "upload", ref: string, oid: string, path: string) {
   const stub = repoStub(v.c.env, v.rc.repo);
   let content = "";
   if (mode === "edit" || mode === "delete") {
     const b = await stub.rpcBlob(oid, path, 5_000_000);
     if (!b) throw new HttpError(404, "File not found");
+    if (mode === "edit" && !editable(b)) throw new HttpError(400, "This file cannot be edited in the browser (too large, binary, or not UTF-8 text)");
     content = b.text ?? "";
   }
   const action = `${v.base}/${mode}/${encPath(ref)}/${encPath(path)}`.replace(/\/$/, "");
@@ -511,7 +519,8 @@ async function editorPage(v: RV, mode: "edit" | "new" | "delete" | "upload", ref
       ) : (
         <div class="box mb16">
           <textarea class="code" name="content" spellcheck={false} data-tab-indent style="border:0;border-radius:0">
-            {content}
+            {/* the browser drops one newline at the start of a text field */}
+            {"\n" + content}
           </textarea>
         </div>
       )}
@@ -559,16 +568,22 @@ async function editorSubmit(v: RV, mode: "edit" | "new" | "delete" | "upload", r
   const form = await v.c.req.formData();
   const stub = repoStub(v.c.env, v.rc.repo);
   const branchOid = await stub.rpcResolve("refs/heads/" + ref, []);
-  if (!branchOid) throw new HttpError(400, "You can only commit to a branch");
+  if (!branchOid && !(mode === "new" && (await getRefs(v)).empty)) throw new HttpError(400, "You can only commit to a branch");
   const expected = String(form.get("expected") ?? "");
-  const changes: { path: string; content?: string; base64?: string; delete?: boolean; fromPath?: string }[] = [];
+  const changes: { path: string; content?: string; base64?: string; delete?: boolean; fromPath?: string; create?: boolean }[] = [];
   let target = path;
   if (mode === "edit") {
     target = String(form.get("filename") ?? path).replace(/^\/+/, "");
-    changes.push({ path: target, content: String(form.get("content") ?? "").replace(/\r\n/g, "\n"), fromPath: target !== path ? path : undefined });
+    let content = String(form.get("content") ?? "").replace(/\r\n/g, "\n");
+    // text fields always send CRLF and no BOM: keep what the file used before
+    const old = await stub.rpcBlob(branchOid!, path, 5_000_000);
+    if (old && !editable(old)) throw new HttpError(400, "This file cannot be edited in the browser (too large, binary, or not UTF-8 text)");
+    if (old && /\r\n/.test(old.text ?? "") && !/(^|[^\r])\n/.test(old.text ?? "")) content = content.replace(/\n/g, "\r\n");
+    if (old && old.data[0] === 0xef && old.data[1] === 0xbb && old.data[2] === 0xbf) content = "\ufeff" + content;
+    changes.push({ path: target, content, fromPath: target !== path ? path : undefined });
   } else if (mode === "new") {
     target = ((path ? path + "/" : "") + String(form.get("filename") ?? "")).replace(/^\/+/, "");
-    changes.push({ path: target, content: String(form.get("content") ?? "").replace(/\r\n/g, "\n") });
+    changes.push({ path: target, content: String(form.get("content") ?? "").replace(/\r\n/g, "\n"), create: true });
   } else if (mode === "delete") {
     changes.push({ path, delete: true });
   } else {
@@ -585,18 +600,18 @@ async function editorSubmit(v: RV, mode: "edit" | "new" | "delete" | "upload", r
   }
   const defaultMsg = mode === "edit" ? `Update ${target.split("/").pop()}` : mode === "delete" ? `Delete ${path.split("/").pop()}` : mode === "upload" ? "Add files via upload" : `Create ${target.split("/").pop()}`;
   const message = (String(form.get("message") || "").trim() || defaultMsg) + (String(form.get("description") || "").trim() ? "\n\n" + String(form.get("description")).trim() : "");
-  const newBranch = form.get("target") === "new" ? String(form.get("new_branch") || "").trim() || `${v.user!.username}-patch-${Date.now() % 10000}` : null;
+  const newBranch = branchOid && form.get("target") === "new" ? String(form.get("new_branch") || "").trim() || `${v.user!.username}-patch-${Date.now() % 10000}` : null;
   await assertDirectCommit(v.c.env, v.rc.repo, v.rc.level, newBranch ?? ref);
   try {
     const r = await stub.rpcCommitFiles({
       branch: newBranch ?? ref,
       expectedOid: newBranch ? null : expected && expected !== branchOid ? expected : branchOid,
-      startFrom: newBranch ? branchOid : undefined,
+      startFrom: newBranch ? branchOid! : undefined,
       changes,
       message,
       author: personFor(v.user),
     });
-    emit(v.c.env, waitUntil(v.c), { kind: "push", repoId: v.rc.repo.id, actorId: v.user!.id, updates: [{ ref: "refs/heads/" + (newBranch ?? ref), old: newBranch ? "0".repeat(40) : branchOid, new: r.oid }] });
+    emit(v.c.env, waitUntil(v.c), { kind: "push", repoId: v.rc.repo.id, actorId: v.user!.id, updates: [{ ref: "refs/heads/" + (newBranch ?? ref), old: newBranch || !branchOid ? "0".repeat(40) : branchOid, new: r.oid }] });
     if (newBranch) return redirect(v.c, `${v.base}/merge_requests/new?source=${encodeURIComponent(newBranch)}&target=${encodeURIComponent(ref)}`);
     if (mode === "delete") return redirect(v.c, `${v.base}/tree/${encPath(ref)}/${encPath(path.split("/").slice(0, -1).join("/"))}`.replace(/\/$/, ""), { ok: "File deleted" });
     if (mode === "upload") return redirect(v.c, `${v.base}/tree/${encPath(ref)}/${encPath(path)}`.replace(/\/$/, ""), { ok: `${changes.length} file(s) committed` });
@@ -1030,16 +1045,19 @@ export function registerCodeRoutes(app: Hono<AppEnv>, prefix: string, publicMode
   });
 
   if (publicMode) return;
+  // an empty repository has no branch yet: its first file creates the default branch
+  const editTarget = async (v: RV, mode: string, rest: string) =>
+    (await splitRefPath(v, rest)) ?? (mode === "new" && (await getRefs(v)).empty ? { ref: v.rc.repo.default_branch, oid: "", path: "" } : null);
   for (const mode of ["edit", "new", "delete", "upload"] as const) {
     app.get(`${R}/${mode}/*`, async (c) => {
       const v = await repoView(c, false, "write");
-      const sp = await splitRefPath(v, pathAfter(c, `/${mode}/`));
+      const sp = await editTarget(v, mode, pathAfter(c, `/${mode}/`));
       if (!sp) throw new HttpError(404, "Branch not found");
       return editorPage(v, mode, sp.ref, sp.oid, sp.path);
     });
     app.post(`${R}/${mode}/*`, async (c) => {
       const v = await repoView(c, false, "write");
-      const sp = await splitRefPath(v, pathAfter(c, `/${mode}/`));
+      const sp = await editTarget(v, mode, pathAfter(c, `/${mode}/`));
       if (!sp) throw new HttpError(404, "Branch not found");
       return editorSubmit(v, mode, sp.ref, sp.path);
     });

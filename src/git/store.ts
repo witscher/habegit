@@ -828,6 +828,9 @@ export class RepoStore extends DurableObject<Env> {
   async rpcBlob(commit: string, path: string, maxBytes: number) {
     return ops.blobAt(this, commit, path, maxBytes);
   }
+  async rpcBlobStream(commit: string, path: string) {
+    return ops.blobStream(this, commit, path);
+  }
   async rpcBlobByOid(oid: string, maxBytes: number) {
     return ops.blobByOid(this, oid, maxBytes);
   }

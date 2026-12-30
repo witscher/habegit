@@ -62,6 +62,16 @@ export function isBinary(data: Uint8Array): boolean {
   return false;
 }
 
+/** Valid UTF-8? Text in another encoding must not be decoded and written back, or its characters are lost. */
+export function isUtf8(data: Uint8Array, truncated = false): boolean {
+  try {
+    new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data, { stream: truncated });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Simple glob: '*' matches anything except '/', '**' matches anything. */
 export function globToRegExp(glob: string): RegExp {
   let re = "";
