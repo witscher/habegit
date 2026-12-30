@@ -96,7 +96,8 @@ async function onPush(env: Env, repo: Repo, actor: User | null, updates: RefUpda
         }
       }
     }
-    if (!quiet) await deliver(env, repo, actor, "push", { ref: u.ref, before: u.old, after: u.new, deleted, created: u.old === ZERO_OID, commits: commits.slice(0, 50) });
+    // a merge in habeGit moves the branch like any push: hooks listening for "push" (deploys) need to hear about it
+    if (!quiet || (u.viaMerge && u.old)) await deliver(env, repo, actor, "push", { ref: u.ref, before: u.old, after: u.new, deleted, created: u.old === ZERO_OID, commits: commits.slice(0, 50) });
   }
   if (repo.mirror_url) await runMirror(env, repo);
 }

@@ -72,6 +72,20 @@ async function body<T = Record<string, unknown>>(c: C, kinds: Record<string, Kin
   return checked(o, kinds) as T;
 }
 
+const STATUS_KEYS = S.STATUSES.map((s) => s.key);
+
+/** One of a fixed set of values; anything else is answered with 400 instead of being ignored. */
+function oneOf<T extends string>(name: string, v: unknown, allowed: readonly T[]): T {
+  if (!(allowed as readonly unknown[]).includes(v)) throw new HttpError(400, `${name} must be one of: ${allowed.join(", ")}`);
+  return v as T;
+}
+
+/** The same for the query string, where an empty value means "not given". */
+function queryOneOf<T extends string>(c: C, name: string, allowed: readonly T[]): T | undefined {
+  const v = c.req.query(name);
+  return v ? oneOf(name, v, allowed) : undefined;
+}
+
 /** A whole number from the query string. */
 function queryInt(c: C, name: string): number | undefined {
   const v = c.req.query(name);
@@ -471,12 +485,12 @@ api.get("/repos/:o/:r/search", async (c) => {
 function issueFilter(c: C): S.IssueFilter {
   const q = c.req.query();
   return {
-    state: (q.state as "open") ?? "open",
+    state: queryOneOf(c, "state", ["open", "closed", "all"]) ?? "open",
     label: q.label,
     milestoneId: q.milestone === "none" ? "none" : queryInt(c, "milestone"),
     assignee: q.assignee,
     author: q.author,
-    status: q.status,
+    status: queryOneOf(c, "status", STATUS_KEYS),
     q: q.q,
     sort: q.sort as "created",
     limit: Math.min(queryInt(c, "limit") ?? 50, 200),
@@ -509,12 +523,12 @@ function issueInput(b: Record<string, unknown>): S.IssueInput {
   if (b.assignee !== undefined) i.assignee = b.assignee ? String(b.assignee) : null;
   if (b.milestone !== undefined) i.milestoneId = b.milestone ? Number(b.milestone) : null;
   if (b.milestone_id !== undefined) i.milestoneId = b.milestone_id ? Number(b.milestone_id) : null;
-  if (b.status !== undefined) i.status = String(b.status);
-  if (b.priority !== undefined) i.priority = String(b.priority);
+  if (b.status !== undefined) i.status = oneOf("status", b.status, STATUS_KEYS);
+  if (b.priority !== undefined) i.priority = oneOf("priority", b.priority, S.PRIORITIES);
   if (b.start_date !== undefined) i.startDate = b.start_date ? String(b.start_date) : null;
   if (b.due_date !== undefined) i.dueDate = b.due_date ? String(b.due_date) : null;
   if (b.estimate !== undefined) i.estimate = b.estimate === null ? null : Number(b.estimate);
-  if (b.state === "open" || b.state === "closed") i.state = b.state;
+  if (b.state !== undefined) i.state = oneOf("state", b.state, ["open", "closed"] as const);
   if (b.state_reason !== undefined) i.stateReason = String(b.state_reason);
   return i;
 }
@@ -542,8 +556,17 @@ api.get("/repos/:o/:r/issues/:n", async (c) => {
 
 api.patch("/repos/:o/:r/issues/:n", async (c) => {
   const u = await requireUser(c, "write");
-  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
-  const issue = await S.updateIssue(c.env, rc.repo, u, parseInt(c.req.param("n"), 10), issueInput(await body(c, ISSUE_FIELDS)), waitUntil(c));
+  const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "public");
+  const n = parseInt(c.req.param("n"), 10);
+  const input = issueInput(await body(c, ISSUE_FIELDS));
+  if (!atLeast(rc.level, "write")) {
+    // as on the web page: authors may edit, close and reopen their own issue, but not triage it
+    const own = await S.getIssue(c.env, rc.repo.id, n);
+    if (!own) throw new HttpError(404, "issue not found");
+    if (own.author_id !== u.id) throw new HttpError(403, "Write access required");
+    if (Object.keys(input).some((k) => !["title", "body", "state", "stateReason"].includes(k))) throw new HttpError(403, "Without write access you can only change title, body, state and state_reason of your own issue");
+  }
+  const issue = await S.updateIssue(c.env, rc.repo, u, n, input, waitUntil(c));
   return c.json(issueJson(issue));
 });
 
@@ -551,6 +574,7 @@ api.post("/repos/:o/:r/issues/:n/move", async (c) => {
   const u = await requireUser(c, "write");
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"), "write");
   const b = await body<{ status: string; position?: number }>(c, { status: "string", position: "number" });
+  if (b.status !== undefined) oneOf("status", b.status, STATUS_KEYS);
   const issue = await S.moveIssue(c.env, rc.repo, u, parseInt(c.req.param("n"), 10), b.status, b.position ?? Date.now() / 1000, waitUntil(c));
   return c.json(issueJson(issue));
 });
@@ -606,7 +630,7 @@ api.post("/repos/:o/:r/labels", async (c) => {
 
 api.get("/repos/:o/:r/milestones", async (c) => {
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
-  return c.json(await S.listMilestones(c.env, [rc.repo.id], (c.req.query("state") as "open") ?? "all"));
+  return c.json(await S.listMilestones(c.env, [rc.repo.id], queryOneOf(c, "state", ["open", "closed", "all"])));
 });
 api.post("/repos/:o/:r/milestones", async (c) => {
   await requireUser(c, "write");
@@ -648,7 +672,7 @@ api.get("/roadmap", async (c) => {
 // ------------------------------------------------------------------ merge requests
 api.get("/repos/:o/:r/merge_requests", async (c) => {
   const rc = await loadRepo(c, c.req.param("o"), c.req.param("r"));
-  const r = await S.listMRs(c.env, rc.repo.id, (c.req.query("state") as "open") ?? "open", 100, 0, rc.hidden);
+  const r = await S.listMRs(c.env, rc.repo.id, queryOneOf(c, "state", ["open", "merged", "closed", "all"]) ?? "open", 100, 0, rc.hidden);
   return c.json({ counts: r.counts, merge_requests: r.mrs.map(mrJson) });
 });
 
