@@ -713,7 +713,10 @@ export function registerSettingsRoutes(app: Hono<AppEnv>) {
     }
     const db = String(f.get("default_branch") ?? v.rc.repo.default_branch);
     const stub = repoStub(c.env, v.rc.repo);
-    if (db !== v.rc.repo.default_branch && (await stub.rpcResolve("refs/heads/" + db, []))) await stub.rpcSetHead(db);
+    if (db !== v.rc.repo.default_branch) {
+      if (!(await stub.rpcRefs([])).branches.some((b) => b.name === db)) return redirect(c, `${v.base}/settings/general`, { err: `Branch '${db}' does not exist` });
+      await stub.rpcSetHead(db);
+    }
     await c.env.DB.prepare("UPDATE repos SET name = ?, description = ?, visibility = ?, default_branch = ?, archived = ?, updated_at = ? WHERE id = ?")
       .bind(name, String(f.get("description") ?? ""), f.get("visibility") === "public" ? "public" : "private", db, f.get("archived") ? 1 : 0, now(), v.rc.repo.id)
       .run();
@@ -733,6 +736,7 @@ export function registerSettingsRoutes(app: Hono<AppEnv>) {
   app.post(`${R}/protect`, async (c) => {
     const v = await repoView(c, false, "admin");
     const f = await c.req.formData();
+    if (!String(f.get("pattern") ?? "").trim()) return redirect(c, `${v.base}/settings/branches`, { err: "Enter a branch name or pattern" });
     await c.env.DB.prepare("INSERT INTO branch_rules (repo_id, pattern, allow_force_push, allow_delete, require_mr) VALUES (?, ?, ?, ?, ?)")
       .bind(v.rc.repo.id, String(f.get("pattern") ?? "").trim(), f.get("allow_force_push") ? 1 : 0, f.get("allow_delete") ? 1 : 0, f.get("require_mr") ? 1 : 0)
       .run();

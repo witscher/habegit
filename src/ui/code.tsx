@@ -453,7 +453,7 @@ async function rawView(v: RV, ref: string, oid: string, path: string) {
     "content-type": mimeFor(path, b.binary),
     "x-content-type-options": "nosniff",
     "content-security-policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
-    "cache-control": oid === ref ? "public, max-age=31536000, immutable" : "no-cache",
+    "cache-control": oid === ref ? `${v.rc.repo.visibility === "public" ? "public" : "private"}, max-age=31536000, immutable` : "no-cache",
   };
   if (v.c.req.query("download")) {
     const file = path.split("/").pop()!;
@@ -623,7 +623,7 @@ async function editorSubmit(v: RV, mode: "edit" | "new" | "delete" | "upload", r
 
 // ------------------------------------------------------------------ commits
 async function commitsView(v: RV, ref: string, oid: string, path: string) {
-  const page = Math.max(1, parseInt(v.c.req.query("page") ?? "1", 10));
+  const page = Math.max(1, parseInt(v.c.req.query("page") ?? "1", 10) || 1);
   const per = 35;
   const log = await repoStub(v.c.env, v.rc.repo).rpcLog(oid, { path, skip: (page - 1) * per, limit: per });
   const groups = new Map<string, typeof log.entries>();

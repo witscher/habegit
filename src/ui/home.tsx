@@ -537,7 +537,7 @@ async function globalIssues(c: C) {
   const state = (q.state as "open" | "closed") ?? "open";
   const assignee = q.assignee === "me" ? user.username : q.assignee;
   const author = q.author === "me" ? user.username : q.author;
-  const page = Math.max(1, parseInt(q.page ?? "1", 10));
+  const page = Math.max(1, parseInt(q.page ?? "1", 10) || 1);
   const { issues, total } = await S.listIssues(c.env, repos.map((r) => r.id), { state, assignee, author, q: q.q, sort: (q.sort as "created") ?? "updated", limit: 30, offset: (page - 1) * 30 });
   const link = (o: Record<string, string | undefined>) => "/issues?" + new URLSearchParams(Object.entries({ state, assignee: q.assignee, author: q.author, q: q.q, ...o }).filter(([, v]) => v) as [string, string][]).toString();
   return c.html(
@@ -557,7 +557,9 @@ async function globalIssues(c: C) {
           </div>
           <form method="get" class="grow row">
             <input type="search" name="q" value={q.q ?? ""} placeholder="Search all issues" class="grow" />
+            <input type="hidden" name="state" value={state} />
             {q.assignee ? <input type="hidden" name="assignee" value={q.assignee} /> : null}
+            {q.author ? <input type="hidden" name="author" value={q.author} /> : null}
           </form>
         </div>
         <div class="box">

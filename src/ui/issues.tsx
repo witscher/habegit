@@ -69,7 +69,7 @@ export function IssueRow({ i, base, showRepo }: { i: Issue; base: string; showRe
 
 async function issuesList(v: RV) {
   const q = v.c.req.query();
-  const page = Math.max(1, parseInt(q.page ?? "1", 10));
+  const page = Math.max(1, parseInt(q.page ?? "1", 10) || 1);
   const state = (q.state as "open" | "closed" | "all") ?? "open";
   const filter: S.IssueFilter = {
     state,
@@ -104,6 +104,9 @@ async function issuesList(v: RV) {
           <input type="hidden" name="state" value={state} />
           {q.label ? <input type="hidden" name="label" value={q.label} /> : null}
           {q.milestone ? <input type="hidden" name="milestone" value={q.milestone} /> : null}
+          {q.assignee ? <input type="hidden" name="assignee" value={q.assignee} /> : null}
+          {q.status ? <input type="hidden" name="status" value={q.status} /> : null}
+          {q.sort ? <input type="hidden" name="sort" value={q.sort} /> : null}
         </form>
         <a class="btn" href={`${v.base}/labels`}>
           <Icon name="tag" /> Labels
@@ -317,7 +320,7 @@ async function newIssuePage(v: RV) {
           </button>
         </div>
       </div>
-      <aside>{v.canTriage ? <TriageFields v={v} issue={pre.status ? ({ status: pre.status, milestone_id: pre.milestone ? Number(pre.milestone) : null } as Issue) : null} labels={labels} milestones={milestones} users={users} /> : null}</aside>
+      <aside>{v.canTriage ? <TriageFields v={v} issue={pre.status || pre.milestone ? ({ status: pre.status || "todo", milestone_id: pre.milestone ? Number(pre.milestone) : null } as Issue) : null} labels={labels} milestones={milestones} users={users} /> : null}</aside>
     </form>
   );
   return RepoPage(v, "issues", "New issue", body);
@@ -818,7 +821,7 @@ export function Roadmap({ milestones, issues, from, months, showRepo, compact }:
         {!groups.length ? <EmptyState icon="roadmap" title="Nothing scheduled yet">
           <p class="muted">Create milestones with start and due dates, or give issues a schedule, to see them here.</p>
         </EmptyState> : null}
-        <div class="rm-today" style={`left:calc(var(--rm-label) + (100% - var(--rm-label)) * ${pct(today) / 100})`} title="Today"></div>
+        {today >= start && today < end ? <div class="rm-today" style={`left:calc(var(--rm-label) + (100% - var(--rm-label)) * ${pct(today) / 100})`} title="Today"></div> : null}
       </div>
     </div>
   );
@@ -828,8 +831,9 @@ export function roadmapWindow(q: Record<string, string>) {
   const months = Math.min(24, Math.max(2, parseInt(q.months ?? "6", 10) || 6));
   let from = q.from;
   if (!from || !/^\d{4}-\d{2}$/.test(from)) {
-    const d = new Date();
-    d.setUTCMonth(d.getUTCMonth() - 1);
+    const now = new Date();
+    // day 1: "one month before March 31" would otherwise be March 3
+    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
     from = d.toISOString().slice(0, 7);
   }
   const shift = (n: number) => {
@@ -1213,7 +1217,11 @@ export function registerIssueRoutes(app: Hono<AppEnv>, prefix: string, publicMod
   app.post(`${R}/labels`, async (c) => {
     const v = await repoView(c, false, "write");
     const f = await c.req.formData();
-    await S.upsertLabel(c.env, v.rc.repo.id, { id: f.get("id") ? parseInt(String(f.get("id")), 10) : undefined, name: String(f.get("name") ?? ""), color: String(f.get("color") ?? ""), description: String(f.get("description") ?? "") });
+    try {
+      await S.upsertLabel(c.env, v.rc.repo.id, { id: f.get("id") ? parseInt(String(f.get("id")), 10) : undefined, name: String(f.get("name") ?? ""), color: String(f.get("color") ?? ""), description: String(f.get("description") ?? "") });
+    } catch (e) {
+      return redirect(c, `${v.base}/labels`, { err: (e as Error).message });
+    }
     return redirect(c, `${v.base}/labels`);
   });
   app.post(`${R}/labels/:id{[0-9]+}/delete`, async (c) => {
