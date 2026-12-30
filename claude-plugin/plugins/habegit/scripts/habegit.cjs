@@ -92,15 +92,19 @@ async function loginWait() {
   throw new Error("the code expired — run 'habegit login' again");
 }
 
+// options without a value: they must not swallow the argument after them ("repo create --public name")
+const FLAGS = new Set(["json", "public", "readme", "wait", "no-browser", "all-repos", "diff", "draft", "no-push", "delete-branch"]);
+
 function parseArgs(argv) {
   const pos = [];
   const opt = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--")) {
-      const [k, v] = a.slice(2).split("=", 2);
-      if (v !== undefined) opt[k] = v;
-      else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) opt[k] = argv[++i];
+      const eq = a.indexOf("=");
+      const k = eq < 0 ? a.slice(2) : a.slice(2, eq);
+      if (eq >= 0) opt[k] = a.slice(eq + 1);
+      else if (!FLAGS.has(k) && i + 1 < argv.length && !argv[i + 1].startsWith("--")) opt[k] = argv[++i];
       else opt[k] = true;
       if (["label", "file"].includes(k)) (opt[k + "s"] = opt[k + "s"] || []).push(opt[k]);
     } else pos.push(a);

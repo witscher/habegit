@@ -54,6 +54,14 @@ function diffText(d: DiffJson | null | undefined, max = 60000): string {
   return out;
 }
 
+/** Text files that are not UTF-8 arrive as base64; show them as text (Windows-1252, as in the web view). */
+function textContent(r: unknown): unknown {
+  const x = r as { encoding?: string; content?: string };
+  if (x.encoding !== "base64" || !x.content) return r;
+  const bytes = Buffer.from(x.content, "base64");
+  return bytes.includes(0) ? r : { ...x, encoding: "windows-1252", content: new TextDecoder("windows-1252").decode(bytes) };
+}
+
 const TOOLS: Tool[] = [
   { name: "whoami", description: "Return the authenticated habeGit user.", props: {}, readOnly: true, run: () => ({ method: "GET", path: "/user" }) },
   {
@@ -88,7 +96,7 @@ const TOOLS: Tool[] = [
     props: { repo: REPO, path: S("File path"), ref: S("Branch, tag or commit") },
     required: ["repo", "path"],
     readOnly: true,
-    run: (a) => ({ method: "GET", path: repoPath(a) + "/contents" + qs({ ref: a.ref, path: a.path }) }),
+    run: (a) => ({ method: "GET", path: repoPath(a) + "/contents" + qs({ ref: a.ref, path: a.path }), format: textContent }),
   },
   { name: "search_code", description: "Case-insensitive substring search over file names and contents.", props: { repo: REPO, query: S("Text to search"), ref: S("Ref") }, required: ["repo", "query"], readOnly: true, run: (a) => ({ method: "GET", path: repoPath(a) + "/search" + qs({ q: a.query, ref: a.ref }) }) },
   {
@@ -310,6 +318,7 @@ mcp.post("/", async (c) => {
     return c.json(rpcError(null, -32700, "Parse error"), 400);
   }
   const handle = async (m: Json): Promise<Json | null> => {
+    if (typeof m !== "object" || m === null) return rpcError(null, -32600, "Invalid Request");
     const id = m.id;
     const method = String(m.method ?? "");
     const params = (m.params ?? {}) as Json;
