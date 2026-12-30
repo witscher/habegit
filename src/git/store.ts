@@ -329,6 +329,19 @@ export class RepoStore extends DurableObject<Env> {
           result.set(u.ref, "stale info (ref changed concurrently)");
         } else result.set(u.ref, null);
       }
+      // like git: "a" and "a/b" cannot both exist (clients could not store them)
+      const gone = new Set(updates.filter((u) => u.new === ZERO && !result.get(u.ref)).map((u) => u.ref));
+      const created: string[] = [];
+      for (const u of updates) {
+        if (u.new === ZERO || u.old !== ZERO || result.get(u.ref)) continue;
+        const parts = u.ref.split("/");
+        const parents = parts.slice(3).map((_, i) => parts.slice(0, i + 3).join("/"));
+        const below = this.sql.exec("SELECT name FROM refs WHERE name >= ? AND name < ?", u.ref + "/", u.ref + "0").toArray().map((r) => r.name as string);
+        const clash =
+          [...parents.filter((p) => this.getRef(p)), ...below].find((n) => !gone.has(n)) ?? created.find((n) => parents.includes(n) || n.startsWith(u.ref + "/"));
+        if (clash) result.set(u.ref, `cannot create '${u.ref}': '${clash}' exists`);
+        else created.push(u.ref);
+      }
     };
     this.ctx.storage.transactionSync(() => {
       check();
