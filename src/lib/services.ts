@@ -615,6 +615,13 @@ export async function updateMR(
     if (input.target === mr.source_branch) throw new HttpError(400, "target branch must differ from the source branch");
     if (!(await repoStub(env, repo).rpcResolve("refs/heads/" + input.target, []))) throw new HttpError(400, `target branch '${input.target}' not found`);
   }
+  if (mr.state === "merged" && input.target !== undefined && input.target !== mr.target_branch) throw new HttpError(400, "merge request is already merged");
+  if ((input.state ?? mr.state) === "open" && (mr.state !== "open" || (input.target ?? mr.target_branch) !== mr.target_branch)) {
+    const other = await env.DB.prepare("SELECT number FROM merge_requests WHERE repo_id = ? AND source_branch = ? AND target_branch = ? AND state = 'open' AND id != ?")
+      .bind(repo.id, mr.source_branch, input.target ?? mr.target_branch, mr.id)
+      .first<{ number: number }>();
+    if (other) throw new HttpError(409, `merge request !${other.number} already exists for this branch`);
+  }
   const sets: string[] = [];
   const binds: unknown[] = [];
   if (input.title !== undefined && input.title.trim()) {
@@ -648,6 +655,22 @@ export async function updateMR(
   return (await getMR(env, repo.id, number))!;
 }
 
+/**
+ * What a merged request brought in, compared with the target as it was before the merge (the target contains it now).
+ * Merges recorded without that base fall back to the merge commit's first parent.
+ */
+export async function mergedChanges(env: Env, repo: Repo, mr: MergeRequest, comments: Comment[]) {
+  if (mr.state !== "merged" || !mr.merge_commit || !mr.head_oid) return null;
+  const stub = repoStub(env, repo);
+  const ev = comments.map((c) => (c.data ? (JSON.parse(c.data) as { type?: string; base?: string }) : {})).find((d) => d.type === "merged" && d.base);
+  try {
+    const base = ev?.base ?? (await stub.rpcCommit(mr.merge_commit)).parents[0];
+    return base && base !== mr.head_oid ? { head: mr.head_oid, cmp: await stub.rpcCompare(base, mr.head_oid) } : null;
+  } catch {
+    return null;
+  }
+}
+
 const CLOSE_RE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)/gi;
 export function closingRefs(text: string): number[] {
   const out = new Set<number>();
@@ -676,6 +699,7 @@ export async function mergeMR(
   if (!mr) throw new HttpError(404, "merge request not found");
   if (mr.state !== "open") throw new HttpError(400, "merge request is not open");
   if (mr.draft) throw new HttpError(400, "merge request is a draft");
+  if (!["merge", "squash", "ff"].includes(opts.method)) throw new HttpError(400, "method must be merge, squash or ff");
   const stub = repoStub(env, repo);
   const src = await stub.rpcResolve("refs/heads/" + mr.source_branch, []);
   if (!src) throw new HttpError(400, "source branch no longer exists");
@@ -694,18 +718,23 @@ export async function mergeMR(
   await env.DB.prepare("UPDATE merge_requests SET state = 'merged', merged_by = ?, merge_commit = ?, merged_at = ?, head_oid = ?, updated_at = ? WHERE id = ?")
     .bind(actor.id, result.oid, t, src, t, mr.id)
     .run();
-  await addEvent(env, repo.id, "mr", mr.id, actor.id, { type: "merged", commit: result.oid, method: opts.method });
+  await addEvent(env, repo.id, "mr", mr.id, actor.id, { type: "merged", commit: result.oid, method: opts.method, base: before ?? undefined });
   await logActivity(env, repo.id, actor.id, "mr.merge", { number, title: mr.title });
   await closeIssuesFrom(env, repo, actor, `${mr.title}\n${mr.body}`, { mr: number }, waitUntil);
-  if (opts.deleteBranch) {
+  const sourceRef = "refs/heads/" + mr.source_branch;
+  let deleted = false;
+  // the same limits as deleting a branch anywhere else: never the default branch or a protected one
+  const rule = (await getBranchRules(env, repo.id)).find((r) => matchesAny(sourceRef, [r.pattern]));
+  if (opts.deleteBranch && mr.source_branch !== repo.default_branch && (!rule || rule.allow_delete)) {
     try {
-      await stub.rpcUpdateRef("refs/heads/" + mr.source_branch, src, "0".repeat(40));
+      await stub.rpcUpdateRef(sourceRef, src, "0".repeat(40));
+      deleted = true;
     } catch (e) {
       console.warn("delete source branch failed", e);
     }
   }
   emit(env, waitUntil, { kind: "merge_request", repoId: repo.id, actorId: actor.id, action: "merged", number });
-  emit(env, waitUntil, { kind: "push", repoId: repo.id, actorId: actor.id, updates: [{ ref: "refs/heads/" + mr.target_branch, old: before ?? "", new: result.oid, viaMerge: true }] });
+  emit(env, waitUntil, { kind: "push", repoId: repo.id, actorId: actor.id, updates: [{ ref: "refs/heads/" + mr.target_branch, old: before ?? "", new: result.oid, viaMerge: true }, ...(deleted ? [{ ref: sourceRef, old: src, new: "0".repeat(40) }] : [])] });
   return result;
 }
 

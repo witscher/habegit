@@ -165,7 +165,7 @@ async function mrPage(v: RV, number: number) {
   const stub = repoStub(v.c.env, v.rc.repo);
   const src = await stub.rpcResolve("refs/heads/" + mr.source_branch, v.rc.hidden);
   const tgt = await stub.rpcResolve("refs/heads/" + mr.target_branch, v.rc.hidden);
-  const head = src ?? mr.head_oid;
+  const head = mr.state === "merged" ? mr.head_oid : src ?? mr.head_oid;
   const comments = await S.listComments(v.c.env, "mr", mr.id);
   let cmp = null;
   if (head && tgt && (src || mr.state !== "open")) {
@@ -173,12 +173,7 @@ async function mrPage(v: RV, number: number) {
       cmp = await stub.rpcCompare(tgt, head);
     } catch {}
   }
-  if (mr.state === "merged" && mr.merge_commit && mr.head_oid) {
-    try {
-      const mc = await stub.rpcCommit(mr.merge_commit);
-      if (mc.parents[0] && mc.parents[0] !== mr.head_oid) cmp = await stub.rpcCompare(mc.parents[0], mr.head_oid);
-    } catch {}
-  }
+  cmp = (await S.mergedChanges(v.c.env, v.rc.repo, mr, comments))?.cmp ?? cmp;
   const tabs = (
     <nav class="subtabs">
       <a href="?tab=conversation" class={tab === "conversation" ? "on" : ""}>
@@ -216,10 +211,7 @@ async function mrPage(v: RV, number: number) {
     );
   } else if (tab === "changes") {
     let diff = null;
-    if (mr.state === "merged" && mr.merge_commit) {
-      const mc = await stub.rpcCommit(mr.merge_commit);
-      diff = await stub.rpcDiff(mc.parents[0] ?? null, mr.merge_commit, { maxBytes: 1_500_000 });
-    } else if (head && cmp) diff = await stub.rpcDiff(cmp.mergeBase, head, { maxBytes: 1_500_000 });
+    if (head && cmp) diff = await stub.rpcDiff(cmp.mergeBase, head, { maxBytes: 1_500_000 });
     const inline = comments.filter((c) => c.kind === "comment" && c.path);
     content = diff ? (
       <div data-mr-comments={v.user ? `${v.base}/merge_requests/${number}/comment` : ""}>
@@ -435,7 +427,7 @@ function MergeBox({ v, mr, check, srcExists, ahead }: { v: RV; mr: MergeRequest;
             {check?.fastForward ? <option value="ff">Fast-forward</option> : null}
           </select>
           <label class="check" style="margin:0">
-            <input type="checkbox" name="delete_branch" value="1" checked /> Delete source branch
+            <input type="checkbox" name="delete_branch" value="1" checked={mr.source_branch !== v.rc.repo.default_branch} disabled={mr.source_branch === v.rc.repo.default_branch} /> Delete source branch
           </label>
           <button class="btn green right" type="submit">
             <Icon name="merge" /> Merge

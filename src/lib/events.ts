@@ -52,7 +52,7 @@ async function onPush(env: Env, repo: Repo, actor: User | null, updates: RefUpda
     const deleted = u.new === ZERO_OID;
     const created = u.old === ZERO_OID;
     const base = u.old && !created ? u.old : branch !== repo.default_branch ? repo.default_branch : null;
-    const commits = deleted ? [] : await stub.rpcCommitsBetween(base, u.new, 50);
+    const commits = deleted ? [] : await stub.rpcCommitsBetween(base, u.new, 500);
     const quiet = u.viaMerge || u.old === ""; // merges in habeGit log their own activity
     if (!quiet) {
       await logActivity(env, repo.id, actor?.id ?? null, deleted ? "branch.delete" : created ? "branch.create" : "push", {
@@ -91,12 +91,12 @@ async function onPush(env: Env, repo: Repo, actor: User | null, updates: RefUpda
           await env.DB.prepare("UPDATE merge_requests SET state = 'merged', merged_by = ?, merge_commit = ?, merged_at = ?, head_oid = ?, updated_at = ? WHERE id = ?")
             .bind(actor?.id ?? null, u.new, now(), src, now(), mr.id)
             .run();
-          await addMrEvent(env, repo, mr.id, actor, { type: "merged", commit: u.new, method: "push" });
+          await addMrEvent(env, repo, mr.id, actor, { type: "merged", commit: u.new, method: "push", base: u.old && u.old !== ZERO_OID ? u.old : undefined });
           await closeIssuesFrom(env, repo, actor, `${mr.title}\n${mr.body}`, { mr: mr.number }, noop);
         }
       }
     }
-    if (!quiet) await deliver(env, repo, actor, "push", { ref: u.ref, before: u.old, after: u.new, deleted, created: u.old === ZERO_OID, commits });
+    if (!quiet) await deliver(env, repo, actor, "push", { ref: u.ref, before: u.old, after: u.new, deleted, created: u.old === ZERO_OID, commits: commits.slice(0, 50) });
   }
   if (repo.mirror_url) await runMirror(env, repo);
 }
