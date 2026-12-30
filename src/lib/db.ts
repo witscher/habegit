@@ -164,8 +164,9 @@ export async function listReposForUser(env: Env, user: User | null, opts: { owne
     binds.push(opts.ownerId);
   }
   if (opts.q) {
-    where.push("(r.name LIKE ? OR r.description LIKE ?)");
-    binds.push(`%${opts.q}%`, `%${opts.q}%`);
+    // instr, not LIKE: % and _ are ordinary characters, and D1 limits LIKE patterns to 50 bytes
+    where.push("(instr(lower(r.name), lower(?)) OR instr(lower(r.description), lower(?)))");
+    binds.push(opts.q, opts.q);
   }
   if (opts.publicOnly || !user) where.push("r.visibility = 'public'");
   else if (!user.is_admin) {

@@ -252,15 +252,15 @@ async function dashboard(c: C) {
   const [assigned, activity, myMrs] = await Promise.all([
     S.listIssues(c.env, ids, { assignee: user.username, state: "open", limit: 10, sort: "priority" }),
     ids.length
-      ? c.env.DB.prepare(`SELECT a.kind, a.data, a.created_at, u.username AS actor, ro.username AS owner, r.name FROM activity a JOIN repos r ON r.id = a.repo_id JOIN users ro ON ro.id = r.owner_id LEFT JOIN users u ON u.id = a.actor_id WHERE a.repo_id IN (${ids.slice(0, 90).map(() => "?").join(",")}) ORDER BY a.id DESC LIMIT 40`)
-          .bind(...ids.slice(0, 90))
+      ? c.env.DB.prepare(`SELECT a.kind, a.data, a.created_at, u.username AS actor, ro.username AS owner, r.name FROM activity a JOIN repos r ON r.id = a.repo_id JOIN users ro ON ro.id = r.owner_id LEFT JOIN users u ON u.id = a.actor_id WHERE a.repo_id IN ${S.IN_JSON} ORDER BY a.id DESC LIMIT 40`)
+          .bind(JSON.stringify(ids))
           .all<ActivityRow>()
           .then((r) => r.results)
       : Promise.resolve([] as ActivityRow[]),
     ids.length
-      ? c.env.DB.prepare(`SELECT mr.*, ro.username AS repo_owner, r.name AS repo_name, au.username AS author_name FROM merge_requests mr JOIN repos r ON r.id = mr.repo_id JOIN users ro ON ro.id = r.owner_id LEFT JOIN users au ON au.id = mr.author_id WHERE mr.state = 'open' AND mr.repo_id IN (${ids.slice(0, 90).map(() => "?").join(",")}) ORDER BY mr.updated_at DESC LIMIT 10`)
-          .bind(...ids.slice(0, 90))
-          .all<MergeRequest & { repo_owner: string; repo_name: string }>()
+      ? c.env.DB.prepare(`SELECT mr.*, COUNT(*) OVER () AS total, ro.username AS repo_owner, r.name AS repo_name, au.username AS author_name FROM merge_requests mr JOIN repos r ON r.id = mr.repo_id JOIN users ro ON ro.id = r.owner_id LEFT JOIN users au ON au.id = mr.author_id WHERE mr.state = 'open' AND mr.repo_id IN ${S.IN_JSON} ORDER BY mr.updated_at DESC LIMIT 10`)
+          .bind(JSON.stringify(ids))
+          .all<MergeRequest & { repo_owner: string; repo_name: string; total: number }>()
           .then((r) => r.results)
       : Promise.resolve([]),
   ]);
@@ -319,7 +319,7 @@ async function dashboard(c: C) {
                   <div class="k">open issues assigned to you</div>
                 </a>
                 <a class="stat-card" href="/merge_requests" style="color:inherit;text-decoration:none">
-                  <div class="v">{myMrs.length}</div>
+                  <div class="v">{myMrs[0]?.total ?? 0}</div>
                   <div class="k">open merge requests</div>
                 </a>
                 <a class="stat-card" href="/roadmap" style="color:inherit;text-decoration:none">
@@ -592,12 +592,12 @@ async function globalIssues(c: C) {
 async function globalMrs(c: C) {
   const user = await requireUser(c);
   const repos = await listReposForUser(c.env, user, {});
-  const ids = repos.map((r) => r.id).slice(0, 90);
+  const ids = repos.map((r) => r.id);
   const state = c.req.query("state") ?? "open";
   const mrs = ids.length
     ? (
-        await c.env.DB.prepare(`SELECT mr.*, ro.username AS repo_owner, r.name AS repo_name, au.username AS author_name FROM merge_requests mr JOIN repos r ON r.id = mr.repo_id JOIN users ro ON ro.id = r.owner_id LEFT JOIN users au ON au.id = mr.author_id WHERE mr.state = ? AND mr.repo_id IN (${ids.map(() => "?").join(",")}) ORDER BY mr.updated_at DESC LIMIT 100`)
-          .bind(state, ...ids)
+        await c.env.DB.prepare(`SELECT mr.*, ro.username AS repo_owner, r.name AS repo_name, au.username AS author_name FROM merge_requests mr JOIN repos r ON r.id = mr.repo_id JOIN users ro ON ro.id = r.owner_id LEFT JOIN users au ON au.id = mr.author_id WHERE mr.state = ? AND mr.repo_id IN ${S.IN_JSON} ORDER BY mr.updated_at DESC LIMIT 100`)
+          .bind(state, JSON.stringify(ids))
           .all<MergeRequest & { repo_owner: string; repo_name: string }>()
       ).results
     : [];

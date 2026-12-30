@@ -159,6 +159,7 @@ export interface IssueFilter {
   sort?: "created" | "updated" | "priority" | "due";
   limit?: number;
   offset?: number;
+  scheduled?: boolean; // only issues that belong on the roadmap (dates or a milestone)
 }
 
 const ISSUE_SELECT = `SELECT i.*, au.username AS author_name, asg.username AS assignee_name, m.title AS milestone_title,
@@ -169,6 +170,9 @@ const ISSUE_SELECT = `SELECT i.*, au.username AS author_name, asg.username AS as
   LEFT JOIN users au ON au.id = i.author_id
   LEFT JOIN users asg ON asg.id = i.assignee_id
   LEFT JOIN milestones m ON m.id = i.milestone_id`;
+
+/** "IN (…)" over a JSON array: one bound value, because D1 allows at most 100 per query. */
+export const IN_JSON = "(SELECT value FROM json_each(?))";
 
 async function attachLabels(env: Env, issues: Issue[]) {
   if (!issues.length) return issues;
@@ -196,8 +200,8 @@ export async function listIssues(env: Env, repoIds: string[] | null, f: IssueFil
   const binds: unknown[] = [];
   if (repoIds) {
     if (!repoIds.length) return { issues: [], total: 0 };
-    where.push(`i.repo_id IN (${repoIds.map(() => "?").join(",")})`);
-    binds.push(...repoIds);
+    where.push(`i.repo_id IN ${IN_JSON}`);
+    binds.push(JSON.stringify(repoIds));
   }
   const state = f.state ?? "open";
   if (state !== "all") {
@@ -231,10 +235,12 @@ export async function listIssues(env: Env, repoIds: string[] | null, f: IssueFil
       where.push("i.number = ?");
       binds.push(parseInt(f.q.replace("#", ""), 10));
     } else {
-      where.push("(i.title LIKE ? OR i.body LIKE ?)");
-      binds.push(`%${f.q}%`, `%${f.q}%`);
+      // instr, not LIKE: % and _ are ordinary characters, and D1 limits LIKE patterns to 50 bytes
+      where.push("(instr(lower(i.title), lower(?)) OR instr(lower(i.body), lower(?)))");
+      binds.push(f.q, f.q);
     }
   }
+  if (f.scheduled) where.push("(i.start_date IS NOT NULL OR i.due_date IS NOT NULL OR i.milestone_id IS NOT NULL)");
   const order =
     f.sort === "updated"
       ? "i.updated_at DESC"
@@ -262,8 +268,8 @@ export async function getIssue(env: Env, repoId: string, number: number): Promis
 
 async function resolveLabels(env: Env, repoId: string, names: string[]): Promise<Label[]> {
   if (!names.length) return [];
-  const r = await env.DB.prepare(`SELECT * FROM labels WHERE repo_id = ? AND name IN (${names.map(() => "?").join(",")})`)
-    .bind(repoId, ...names)
+  const r = await env.DB.prepare(`SELECT * FROM labels WHERE repo_id = ? AND name IN ${IN_JSON}`)
+    .bind(repoId, JSON.stringify(names))
     .all<Label>();
   return r.results;
 }
@@ -493,8 +499,8 @@ const MS_SELECT = `SELECT m.*, ro.username AS repo_owner, r.name AS repo_name,
 export async function listMilestones(env: Env, repoIds: string[], state: "open" | "closed" | "all" = "all"): Promise<Milestone[]> {
   if (!repoIds.length) return [];
   const st = state === "all" ? "" : " AND m.state = ?";
-  const r = await env.DB.prepare(`${MS_SELECT} WHERE m.repo_id IN (${repoIds.map(() => "?").join(",")})${st} ORDER BY m.due_date IS NULL, m.due_date, m.start_date, m.id`)
-    .bind(...repoIds, ...(state === "all" ? [] : [state]))
+  const r = await env.DB.prepare(`${MS_SELECT} WHERE m.repo_id IN ${IN_JSON}${st} ORDER BY m.due_date IS NULL, m.due_date, m.start_date, m.id`)
+    .bind(JSON.stringify(repoIds), ...(state === "all" ? [] : [state]))
     .all<Milestone>();
   return r.results;
 }
@@ -527,9 +533,8 @@ export async function deleteMilestone(env: Env, repoId: string, id: number) {
 
 export async function roadmapData(env: Env, repoIds: string[]) {
   const milestones = await listMilestones(env, repoIds, "all");
-  const { issues } = await listIssues(env, repoIds, { state: "all", limit: 500 });
-  const dated = issues.filter((i) => i.start_date || i.due_date || i.milestone_id);
-  return { milestones, issues: dated };
+  const { issues } = await listIssues(env, repoIds, { state: "all", limit: 500, scheduled: true });
+  return { milestones, issues };
 }
 
 // ------------------------------------------------------------------ merge requests
