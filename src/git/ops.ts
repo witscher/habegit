@@ -331,23 +331,25 @@ export async function diffTrees(store: RepoStore, baseTree: string | null, headT
 
 export async function commitsBetween(store: RepoStore, base: string | null, head: string, limit = 250): Promise<string[]> {
   const mb = base ? await store.mergeBase(base, head) : null;
-  const gmb = mb ? await store.generation(mb) : 0;
+  // ancestors of base, walked only as far down (by generation) as the commits being tested need
   const baseAnc = new Set<string>();
-  if (base && mb) {
-    const st = [base];
-    baseAnc.add(base);
+  let below: string[] = base && mb ? [base] : [];
+  const reachesFromBase = async (c: string) => {
+    const g = await store.generation(c);
+    const st = below;
+    below = [];
     while (st.length) {
-      const c = st.pop()!;
-      const info = await store.commitInfo(c);
-      if (!info) continue;
-      for (const p of info.parents) {
-        if (baseAnc.has(p)) continue;
-        if ((await store.generation(p)) < gmb) continue;
-        baseAnc.add(p);
-        st.push(p);
+      const x = st.pop()!;
+      if (baseAnc.has(x)) continue;
+      if ((await store.generation(x)) < g) {
+        below.push(x);
+        continue;
       }
+      baseAnc.add(x);
+      st.push(...((await store.commitInfo(x))?.parents ?? []));
     }
-  }
+    return baseAnc.has(c);
+  };
   const out: string[] = [];
   const heap = new MaxHeap<string>();
   const seen = new Set<string>([head]);
@@ -356,8 +358,7 @@ export async function commitsBetween(store: RepoStore, base: string | null, head
   heap.push(hi.time, head);
   while (heap.size && out.length < limit) {
     const c = heap.pop()!;
-    if (baseAnc.has(c)) continue;
-    if (mb && (await store.generation(c)) <= gmb && (c === mb || (await store.isAncestor(c, mb)))) continue;
+    if (await reachesFromBase(c)) continue;
     out.push(c);
     const info = (await store.commitInfo(c))!;
     for (const p of info.parents) {
